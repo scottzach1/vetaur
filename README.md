@@ -7,3 +7,7 @@ runs, then allows or blocks the build. It hooks into paru.
 
 - [Design](docs/DESIGN.md)
 - [Contributing](CONTRIBUTING.md)
+
+## Licence
+
+BSD-2-Clause. See [LICENSE](LICENSE).
