@@ -20,6 +20,8 @@ MAX_FILES = 1000
 MAX_WORK = 10_000_000
 
 AUR = "https://aur.archlinux.org/"
+SPACE = " \t\r\v\f"
+TOO_SLOW = "(too slow to match up lines, so all of both versions follows)"
 ESCAPE = re.compile(r"<(?=U\+|0x)")
 ORIGIN = "remote.origin.url"
 PKGBASE = re.compile(r"[a-z0-9][a-z0-9.+_-]*")
@@ -79,13 +81,7 @@ def digest(entries: Iterable[Entry]) -> str:
 def critical_paths(entries: Iterable[Entry]) -> frozenset[str]:
     """Paths that run, or describe what runs. These are never treated as binary."""
     entries = tuple(entries)
-    named = {
-        os.fsdecode(value.strip())
-        for entry in entries
-        if entry.path == ".SRCINFO"
-        for key, _, value in (line.partition(b"=") for line in entry.data.split(b"\n"))
-        if key.strip() == b"install"
-    }
+    named = {value for key, value in srcinfo(entries) if key == "install"}
     return frozenset(
         e.path
         for e in entries
@@ -93,6 +89,17 @@ def critical_paths(entries: Iterable[Entry]) -> frozenset[str]:
         or e.path in named
         or e.path.endswith((".install", ".hook"))
     )
+
+
+def srcinfo(entries: Iterable[Entry]) -> list[tuple[str, str]]:
+    """Return the `key = value` lines of .SRCINFO. The package can lie in it."""
+    lines = [
+        line.partition("=")
+        for entry in entries
+        if entry.path == ".SRCINFO"
+        for line in _decode(entry.data).split("\n")
+    ]
+    return [(key.strip(SPACE), value.strip(SPACE)) for key, equals, value in lines if equals]
 
 
 def is_binary(entry: Entry, critical: frozenset[str]) -> bool:
@@ -336,7 +343,7 @@ def _diff_lines(old: bytes, new: bytes, budget: _Budget) -> Iterator[str]:
     try:
         groups = list(_Matcher(a, b, budget).get_grouped_opcodes())
     except _TooSlowError:
-        yield "(too slow to match up lines, so all of both versions follows)"
+        yield TOO_SLOW
         groups = [[("replace", 0, len(a), 0, len(b))]]
     for group in groups:
         yield f"@@ old line {group[0][1] + 1}, new line {group[0][3] + 1} @@"

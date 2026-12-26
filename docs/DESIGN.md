@@ -1,7 +1,7 @@
 # vetaur: design
 
 Status: draft 3, revised after an independent review and a recheck against real
-packages (section 13). Step 1 of the build order (section 11) is implemented.
+packages (section 13). Steps 1 and 2 of the build order (section 11) are implemented.
 
 `vetaur` has Claude review an AUR package's build files before anything from
 the package runs, then allows or blocks the build. It is a standalone command
@@ -93,7 +93,9 @@ vetaur/
   bin/vetaur              launcher, `#!/usr/bin/python3 -I`
   vetaur/
     cli.py                commands, orchestration, terminal output
-    package.py            snapshot, diffs, metadata, facts
+    package.py            snapshot, diffs
+    aur.py                maintainers from the AUR
+    facts.py              deterministic checks
     reviewer.py           prompt, schema, Claude subprocess
     state.py              approvals and stored reviews
     model.py              shared types and the decision function
@@ -211,35 +213,45 @@ Rules:
 
 ### Metadata
 
-AUR RPC v5 `info`: maintainer, co-maintainers, submitted and modified dates, and
-whether it is orphaned. Ten-second timeout and a generic User-Agent. Names are
-checked against the AUR's username rules before use.
+AUR RPC v5 `info`: the maintainer and co-maintainers, or nobody for an orphan. The
+RPC only takes package names, which come from `.SRCINFO`, so a result counts only if
+its `PackageBase` matches. Ten-second timeout, size limit, and Python's standard
+User-Agent. Names are checked against the AUR's rules before use, in both
+directions. Any failure means "unknown".
 
 ### Facts
 
-A fact fires only if the same code, path and evidence is not already in the
-approved baseline. Evidence is the offending line, name or binary hash, not the
-whole file, so an accepted oddity does not ask again at every version bump. Facts
-about additions need a baseline to compare with.
+A fact fires only if the approved **files** do not already give the same code, path
+and evidence. Comparing with the approved facts instead would skip an accepted
+oddity once, forget it, and ask again at the update after. Evidence is the offending
+line, name or file hash, so an accepted oddity does not ask again at every version
+bump. Several hits of one code in one file make one finding. Facts about additions
+need a baseline to compare with.
 
 | Code | Level | Trigger |
 |---|---|---|
 | `nul-byte` | BLOCK | NUL in a critical file |
-| `hidden-text` | BLOCK | Bidi or zero-width characters in a critical file. Elsewhere: NOTE |
-| `agent-config` | BLOCK | Exact names: `.claude`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.vscode` |
+| `hidden-text` | BLOCK | Bidi, zero-width or blank characters in a critical file. Elsewhere: NOTE |
+| `agent-config` | BLOCK | New or changed. Exact names: `.claude`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.vscode` |
 | `maintainer-changed` | ASK | Maintainers or co-maintainers differ from the approved set |
-| `maintainer-unknown` | ASK | Files changed and the RPC is unavailable |
+| `maintainer-unknown` | ASK | Unknown now, or at the last approval |
 | `first-install` | ASK | No baseline, and no installed package has this pkgbase |
 | `source-origin-added` | ASK | New source origin in `.SRCINFO` |
 | `install-script-added` | ASK | New install script or `*.hook` |
-| `binary-changed` | ASK | New or changed binary, except `keys/pgp/*.asc` |
+| `binary-changed` | ASK | New or changed binary, with or without a baseline |
 | `diff-too-slow` | ASK | The diff ran out of line comparisons |
 | `invalid-utf8` | ASK | Invalid bytes in a critical file |
-| `checksum-skipped` | NOTE | A non-VCS source newly uses `SKIP` |
+| `checksum-skipped` | NOTE | A download newly has no checksum, except VCS sources and signatures |
 
 A source origin is the host, plus the owner on shared forges such as GitHub,
 GitLab and Codeberg. Host alone would miss a switch from `github.com/real` to
 `github.com/fake`. On hosts that are not recognised forges, only the host counts.
+Anything but `https` or `ssh` is part of the origin, so a downgrade asks. An address
+that vetaur and curl could read differently, such as one with a user name or `..`,
+is its own origin.
+
+Signing keys are not exempt from `binary-changed`. The name `keys/pgp/x.asc` does
+not stop Bash from running the file, and a changed key deserves a question.
 
 `first-install` reads pkgbase values from pacman's local database, not from
 `.SRCINFO`, which could claim any name. It covers AUR dependencies too.
@@ -383,6 +395,8 @@ simulated ordinary update.
   can modify a later one. This needs an already approved malicious package. Stage
   2 closes it.
 - Upstream code, prebuilt binaries and `-git` movement are not reviewed.
+- GitHub serves commits from any fork through the original repository's address. A
+  source pinned to such a commit keeps its origin.
 - The model can be wrong or be persuaded. Facts limit this but do not remove it.
 - Running `makepkg` directly bypasses the hook.
 - `makepkg` reuses downloads left in the package directory, and `SKIP` sources are
