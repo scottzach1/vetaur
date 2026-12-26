@@ -3,7 +3,40 @@
 Has Claude review an AUR package's build files before anything in the package
 runs, then allows or blocks the build. It hooks into paru.
 
-**Status:** early development. There is nothing to install yet.
+**Status:** early development. It works, but how well it detects attacks is not
+measured yet.
+
+It needs Python 3.14, Git and [Claude Code](https://claude.com/claude-code), signed
+in. It has no other dependencies.
+
+## Use
+
+Link `bin/vetaur` into a directory on your `PATH`, and add this to
+`~/.config/paru/paru.conf`:
+
+```ini
+[bin]
+PreBuildCommand = /usr/local/bin/vetaur --hook .
+```
+
+paru then has every new or changed AUR package reviewed before it builds. An
+unchanged one costs nothing. To approve what paru has already cached:
+
+```sh
+vetaur prime ~/.cache/paru/clone/*
+```
+
+Only the packaging is reviewed, not the software it downloads. A pass means that
+nothing suspicious was found in those files, not that the package is safe.
+
+The model and effort can be set in `~/.config/vetaur/config.toml`:
+
+```toml
+model = "opus"
+effort = "medium"
+```
+
+## More
 
 - [Design](docs/DESIGN.md)
 - [Contributing](CONTRIBUTING.md)

@@ -49,8 +49,8 @@ class Prompt(unittest.TestCase):
         approved = approve(old, accepted, (), ("me",)).approved
         text = build_prompt(snapshot({"PKGBUILD": b"2"}), approved, "-1\n+2\n", (FACT,), None)
         for part in (
-            "- ask odd: why\n  evidence: ev\n",
-            "- ask binary-changed in tool: Cannot be read.\n  evidence: 3 bytes\n",
+            "- ask odd: why\n  > ev\n",
+            "- ask binary-changed in tool: Cannot be read.\n  > 3 bytes\n",
             "CHANGES SINCE THE APPROVED VERSION\n-1\n+2\n",
             "maintainers: unknown",
         ):

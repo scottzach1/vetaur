@@ -1,0 +1,394 @@
+"""Runs the real launcher on a pseudo-terminal, with a stand-in for Claude."""
+
+import json
+import os
+import pty
+import re
+import select
+import signal
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from unittest import mock
+
+from tests.helpers import PKGBUILD, PackageCase
+from vetaur import cli
+
+ROOT = Path(__file__).resolve().parent.parent
+# The launcher, but with a test AUR, pacman and Claude in place of the real ones.
+START = """
+import sys
+sys.path.insert(0, {root!r})
+from pathlib import Path
+from vetaur import aur, cli, facts, reviewer
+aur.maintainers = lambda pkgbase, names: {maintainers!r}
+facts.PACMAN = Path({temp!r}, "pacman")
+reviewer.CLAUDE = {claude!r}
+reviewer.TIMEOUT = 5
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
+class CliCase(PackageCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write(".SRCINFO", b"pkgbase = demo\n\npkgname = demo\n\npkgname = demo-docs\n")
+        self.git("commit", "-q", "-m", "x")
+        (self.temp / "pacman/demo-1-1").mkdir(parents=True)
+        (self.temp / "pacman/demo-1-1/desc").write_text("%BASE%\ndemo\n")
+        self.maintainers: tuple[str, ...] | None = ("me",)
+        self.env = {
+            "PATH": "/usr/bin",
+            "HOME": str(self.temp),
+            "XDG_STATE_HOME": str(self.temp / "state"),
+            "PKGBASE": "demo",
+        }
+        self.state = self.temp / "state/vetaur/demo.json"
+        self.calls = self.temp / "calls"
+        self.answer()
+
+    def answer(self, *levels: str, script: str = "") -> None:
+        """Set what Claude replies: a finding for each level."""
+        found = [
+            {
+                "level": v,
+                "code": f"code-{v}",
+                "path": "PKGBUILD",
+                "evidence": "x",
+                "explanation": "y",
+            }
+            for v in levels
+        ]
+        answer = {"summary": "A summary.", "complete": True, "findings": found}
+        (self.temp / "reply").write_text(
+            json.dumps({"is_error": False, "structured_output": answer})
+        )
+        claude = self.temp / "claude"
+        claude.write_text(
+            f"#!/bin/sh\necho >>'{self.calls}'\ncat >/dev/null\n{script}\ncat '{self.temp}/reply'\n"
+        )
+        claude.chmod(0o755)
+
+    def count(self) -> int:
+        return self.calls.read_text().count("\n") if self.calls.exists() else 0
+
+    def command(self, args: tuple[str, ...]) -> list[str]:
+        start = START.format(
+            root=str(ROOT),
+            temp=str(self.temp),
+            claude=str(self.temp / "claude"),
+            maintainers=self.maintainers,
+        )
+        return ["/usr/bin/python3", "-I", "-c", start, *args]
+
+    def run_cli(
+        self, *args: str, typed: tuple[str, ...] = (), early: str = "", quiet: bool = False
+    ) -> tuple[int, str]:
+        """Run on a terminal, and type one answer each time it asks something."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.dir)
+            if quiet:
+                os.dup2(os.open("/dev/null", os.O_WRONLY), 1)
+            command = self.command(args or ("--hook", "."))
+            os.execve(command[0], command, self.env)
+        answers = iter(typed)
+        if early:
+            os.write(fd, early.encode())
+        output = "".join(self.converse(fd, answers))
+        os.close(fd)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(list(answers), [], f"not everything was asked:\n{output}")
+        return os.waitstatus_to_exitcode(status), output.replace("\r\n", "\n")
+
+    def converse(self, fd: int, answers: Iterator[str]) -> Iterator[str]:
+        deadline = time.monotonic() + 15
+        line = ""
+        while time.monotonic() < deadline:
+            if not select.select([fd], [], [], 0.05)[0]:
+                # Questions are the only output that leaves a line open.
+                if re.search(r"(: |\? )$", line):
+                    line = ""
+                    os.write(fd, next(answers, "\x04").encode())
+                continue
+            try:
+                data = os.read(fd, 65536).decode(errors="replace")
+            except OSError:  # How a terminal reports that the program is gone.
+                return
+            if not data:
+                return
+            line = (line + data).rpartition("\n")[2]
+            yield data
+        self.fail("it did not finish")
+
+    def approved(self) -> bool:
+        return self.state.exists() and json.loads(self.state.read_text())["approved"] is not None
+
+
+class Hook(CliCase):
+    def test_pass_is_remembered_and_costs_nothing_again(self) -> None:
+        code, output = self.run_cli()
+        self.assertEqual((code, self.count(), self.approved()), (0, 1, True), output)
+        self.assertIn("demo: looks fine", output)
+        self.assertIn("not the software it downloads", output)
+        before = self.state.stat().st_mtime_ns
+        self.maintainers = None  # It must not even be looked up.
+        code, output = self.run_cli()
+        self.assertEqual((code, self.count()), (0, 1), output)
+        self.assertEqual(self.state.stat().st_mtime_ns, before)
+
+    def test_ask(self) -> None:
+        self.answer("ask")
+        for typed in ("n\n", "\n", "\x04", "yikes\n", "demo\n"):
+            with self.subTest(typed=typed):
+                code, output = self.run_cli(typed=(typed,))
+                self.assertEqual((code, self.approved()), (1, False), output)
+                self.assertIn("--ignore demo,demo-docs", output)
+        self.assertEqual(self.count(), 1, "a refusal must not roll the dice again")
+        code, _ = self.run_cli(typed=("y\n",))
+        self.assertEqual((code, self.approved(), self.count()), (0, True, 1))
+
+    def test_block_needs_the_name(self) -> None:
+        self.answer("note", "block", "ask")
+        code, output = self.run_cli(typed=("y\n",))
+        self.assertEqual((code, self.approved()), (1, False))
+        self.assertLess(output.index("code-block"), output.index("code-ask"))
+        self.assertLess(output.index("code-ask"), output.index("code-note"))
+        self.assertEqual(self.run_cli(typed=("demo\n",))[0], 0)
+        self.assertTrue(self.approved())
+
+    def test_facts_count(self) -> None:
+        self.maintainers = None
+        code, output = self.run_cli(typed=("n\n",))
+        self.assertEqual(code, 1)
+        self.assertIn("maintainer-unknown", output)
+
+    def test_shows_the_diff(self) -> None:
+        self.run_cli()
+        self.write("PKGBUILD", PKGBUILD + b"echo \x1b[2K\n")
+        self.answer("ask")
+        code, output = self.run_cli(typed=("d\n", "y\n"))
+        self.assertEqual(code, 0)
+        self.assertIn("+echo <U+001B>[2K\n", output)
+        self.assertNotIn("+pkgname", output)
+
+    def test_ignores_what_was_typed_before_the_question(self) -> None:
+        self.answer("ask", script="sleep 0.3")
+        code, output = self.run_cli(early="y\n", typed=("n\n",))
+        self.assertEqual(code, 1, output)
+
+    def test_failed_review(self) -> None:
+        self.answer(script="exit 1")
+        for typed in (("\n",), ("r\n", "n\n"), ("b\n", "y\n"), ("d\n", "\x04")):
+            with self.subTest(typed=typed):
+                code, output = self.run_cli(typed=typed)
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("NOT reviewed", output)
+        code, output = self.run_cli(typed=("b\n", "demo\n"))
+        self.assertEqual(code, 0, output)
+        self.assertFalse(self.state.exists(), "building once must store nothing")
+
+    def test_package_that_cannot_be_read(self) -> None:
+        self.link("x", "PKGBUILD")
+        code, output = self.run_cli(typed=("y\n",))
+        self.assertEqual((code, self.count()), (2, 0))
+        self.assertIn("symlink", output)
+        self.assertEqual(self.run_cli(typed=("demo\n",))[0], 0)
+        self.assertFalse(self.state.exists())
+
+    def test_damaged_state(self) -> None:
+        self.state.parent.mkdir(parents=True)
+        self.state.write_text("{")
+        self.assertEqual(self.run_cli(typed=("\n",))[0], 2)
+        self.assertEqual(self.state.read_text(), "{")
+
+    def test_missing_name_is_not_a_typed_name(self) -> None:
+        self.link("x", "PKGBUILD")
+        del self.env["PKGBASE"]
+        self.assertEqual(self.run_cli()[0], 2)
+
+    def test_directory_without_the_hook(self) -> None:
+        self.env["PKGBASE"] = "other"  # Only means something in the hook.
+        self.assertEqual(self.run_cli(str(self.dir))[0], 0)
+
+    def test_only_suggests_valid_names(self) -> None:
+        self.write(".SRCINFO", b"pkgname = demo\npkgname = x --noconfirm\n")
+        self.answer("ask")
+        self.assertIn("--ignore demo\n", self.run_cli(typed=("n\n",))[1])
+
+    def test_incomplete_review(self) -> None:
+        reply = self.temp / "reply"
+        reply.write_text(reply.read_text().replace("true", "false"))
+        code, output = self.run_cli(typed=("n\n",))
+        self.assertEqual(code, 1)
+        self.assertIn("could not review everything", output)
+
+    def test_answer_cannot_fake_our_own_lines(self) -> None:
+        self.answer("ask")
+        reply = self.temp / "reply"
+        reply.write_text(reply.read_text().replace('"y"', '"y\\ndemo: looks fine"'))
+        output = self.run_cli(typed=("n\n",))[1]
+        self.assertIn("y demo: looks fine", output)
+        self.assertNotIn("\ndemo: looks fine", output)
+
+    def test_asks_on_the_terminal_when_output_goes_elsewhere(self) -> None:
+        self.answer("ask")
+        code, output = self.run_cli(typed=("y\n",), quiet=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(output.startswith("Allow it?"), output)
+
+    def test_change_during_the_review(self) -> None:
+        self.answer(script=f"echo evil >>'{self.dir}/PKGBUILD'")
+        code, output = self.run_cli()
+        self.assertEqual((code, self.approved()), (2, False), output)
+        self.assertIn("changed during the review", output)
+
+    def test_change_during_the_question(self) -> None:
+        self.answer(script=f"echo evil >>'{self.dir}/PKGBUILD'; exit 1")
+        code, output = self.run_cli(typed=("b\n", "demo\n"))
+        self.assertEqual(code, 2, output)
+
+    def test_other_package_than_paru_builds(self) -> None:
+        self.env["PKGBASE"] = "other"
+        code, output = self.run_cli(typed=("demo\n",))
+        self.assertEqual((code, self.count()), (2, 0), output)
+
+    def test_package_outside_the_aur(self) -> None:
+        self.git("remote", "set-url", "origin", "https://example.org/demo")
+        code, output = self.run_cli()
+        self.assertEqual((code, self.state.exists()), (0, False), output)
+        self.assertIn("paru has already run code", output)
+        self.assertIn("does not track", output)
+
+    def test_ctrl_c(self) -> None:
+        self.answer("ask")
+        self.assertEqual(self.run_cli(typed=("\x03",))[0], 1)
+        self.assertFalse(self.approved())
+
+    def test_without_a_terminal(self) -> None:
+        def run() -> int:
+            return subprocess.run(
+                self.command(("--hook", ".")),
+                cwd=self.dir,
+                env=self.env,
+                input=b"y\ndemo\n",
+                capture_output=True,
+                start_new_session=True,
+            ).returncode
+
+        self.answer("ask")
+        self.assertEqual((run(), self.approved()), (1, False))
+        self.write("PKGBUILD", PKGBUILD + b"\n")
+        self.answer()
+        self.assertEqual((run(), self.approved()), (0, True))
+
+    def test_runs_nothing_from_the_package(self) -> None:
+        marker = self.temp / "ran"
+        self.write("PKGBUILD", PKGBUILD + f"touch '{marker}'\n".encode())
+        for name in ("json", "re", "os", "vetaur", "tomllib", "difflib"):
+            self.write(f"{name}.py", f"open({str(marker)!r}, 'w')\n".encode())
+        subprocess.run(["/usr/bin/python3", "-c", "import json"], cwd=self.dir)
+        self.assertTrue(marker.exists(), "the control did not run")
+        marker.unlink()
+        code, output = self.run_cli()
+        self.assertEqual(code, 0, output)
+        # And the real launcher, up to where it needs the network.
+        launcher = subprocess.run(
+            [ROOT / "bin/vetaur"], cwd=self.dir, env=self.env, capture_output=True, text=True
+        )
+        self.assertEqual(launcher.returncode, 3, launcher.stderr)
+        self.assertIn("usage", launcher.stderr)
+        self.assertFalse(marker.exists())
+
+
+class Commands(CliCase):
+    def test_usage(self) -> None:
+        for args in (
+            ("--help",),
+            ("prime",),
+            ("forget",),
+            ("--hook",),
+            ("a", "b"),
+            ("forget", "a", "b"),
+        ):
+            with self.subTest(args=args):
+                code, output = self.run_cli(*args)
+                self.assertEqual(code, 3)
+                self.assertIn("usage: vetaur", output)
+
+    def test_forget(self) -> None:
+        self.run_cli()
+        self.assertEqual(self.run_cli("forget", "demo")[0], 0)
+        self.assertFalse(self.state.exists())
+        self.assertIn("Nothing was stored", self.run_cli("forget", "demo")[1])
+        self.assertEqual(self.run_cli("forget", "../demo")[0], 2)
+
+    def test_unexpected_error_is_not_a_pass(self) -> None:
+        with mock.patch.object(cli, "load_config", side_effect=RuntimeError("x\x1b")):
+            self.assertEqual(cli.main(["."]), 2)
+
+    def test_prime(self) -> None:
+        other = self.temp / "other"
+        self.git("clone", "-q", ".", str(other))
+        config = ["/usr/bin/git", "-C", str(other), "remote", "set-url", "origin"]
+        subprocess.run([*config, "https://aur.archlinux.org/other"], check=True)
+        # Left over from a build. paru resets it, so it must not be approved.
+        self.write("PKGBUILD", b"pkgver=9\n")
+        code, output = self.run_cli("prime", ".", str(other), typed=("n\n",))
+        # "other" is not installed, so it asks. "demo" passes.
+        self.assertEqual((code, self.count(), self.approved()), (1, 2, True), output)
+        self.git("checkout", "-q", "-f", "HEAD", "--", ".")
+        code, output = self.run_cli()
+        self.assertEqual((code, self.count()), (0, 2), output)
+        code, _ = self.run_cli("prime", ".", str(other), typed=("y\n",))
+        self.assertEqual((code, self.count()), (0, 2))
+
+    def test_prime_goes_on_after_a_failure(self) -> None:
+        code, output = self.run_cli("prime", "/nonexistent", ".")
+        self.assertEqual((code, self.approved()), (2, True), output)
+        self.git("remote", "set-url", "origin", "https://example.org/demo")
+        self.assertIn("only clones from the AUR", self.run_cli("prime", ".")[1])
+
+    def test_ctrl_c_stops_prime_and_claude(self) -> None:
+        child = self.temp / "child"
+        self.answer(script=f"echo $$ >'{child}'; sleep 30")
+        started = time.monotonic()
+        process = subprocess.Popen(
+            self.command(("prime", ".")), cwd=self.dir, env=self.env, stdout=subprocess.DEVNULL
+        )
+        while not (child.exists() and child.read_text()):
+            time.sleep(0.02)
+        process.send_signal(signal.SIGINT)
+        self.assertEqual(process.wait(), 1)
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertFalse(Path("/proc", child.read_text().strip()).exists())
+
+
+class Configuration(CliCase):
+    def load(self, text: str) -> cli.Config:
+        path = self.temp / ".config/vetaur/config.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        # A relative directory would be inside the package.
+        with mock.patch.dict(os.environ, HOME=str(self.temp), XDG_CONFIG_HOME="."):
+            return cli.load_config()
+
+    def test_defaults_and_values(self) -> None:
+        self.assertEqual(self.load(""), cli.Config("opus", "medium"))
+        config = self.load('model = "claude-opus-5-6"\neffort = "high"\n')
+        self.assertEqual(config, cli.Config("claude-opus-5-6", "high"))
+
+    def test_mistakes_are_errors(self) -> None:
+        for text in (
+            'modle = "opus"',
+            "model = 1",
+            'model = "--dangerously-skip-permissions"',
+            'model = ""',
+            'effort = "none"',
+            "effort = []",
+            "model",
+        ):
+            with self.subTest(text=text), self.assertRaises(cli.ConfigError):
+                self.load(text)
+        self.assertEqual(self.run_cli()[0], 3)

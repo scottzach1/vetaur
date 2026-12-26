@@ -1,7 +1,7 @@
 # vetaur: design
 
 Status: draft 3, revised after an independent review and a recheck against real
-packages (section 13). Steps 1 to 3 of the build order (section 11) are implemented.
+packages (section 13). Steps 1 to 4 of the build order (section 11) are implemented.
 
 `vetaur` has Claude review an AUR package's build files before anything from
 the package runs, then allows or blocks the build. It is a standalone command
@@ -92,7 +92,8 @@ paru --PreBuildCommand--> vetaur --hook
 vetaur/
   bin/vetaur              launcher, `#!/usr/bin/python3 -I`
   vetaur/
-    cli.py                commands, orchestration, terminal output
+    cli.py                commands and orchestration
+    terminal.py           output and questions
     package.py            snapshot, diffs
     aur.py                maintainers from the AUR
     facts.py              deterministic checks
@@ -323,16 +324,18 @@ The highest level across facts and model findings, with a minimum of ASK when
 
 ### Terminal
 
-Strip control characters from all package-derived and model-derived text. Prompt
-on `/dev/tty`. With no terminal, everything except a pass is refused. Ctrl-C and
-end of input mean no.
+Show control and hidden characters in package-derived and model-derived text as
+escapes, and keep such text from starting a line of its own. Prompt on `/dev/tty`,
+and first drop anything typed before the question. With no terminal, everything
+except a pass is refused. Ctrl-C and end of input mean no. A pass only lists its
+notes by title.
 
 | Outcome | Prompt | Becomes baseline |
 |---|---|---|
 | Pass | none | yes |
 | ASK | `y/N` | yes, if accepted |
 | BLOCK | type the package name | yes, if accepted |
-| Not reviewed | retry, show diff, build once, or stop | never |
+| Not reviewed | retry, show diff, build once by typing the name, or stop | never |
 
 "Not reviewed" uses different wording from a block. It warns that a package can
 cause a failure on purpose. On refusal, print every package name from `.SRCINFO`

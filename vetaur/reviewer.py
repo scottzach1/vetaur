@@ -108,6 +108,15 @@ SCHEMA: dict[str, object] = {
 LEVELS = {"block": Level.BLOCK, "ask": Level.ASK, "note": Level.NOTE}
 
 
+_running: set[int] = set()
+
+
+def stop() -> None:
+    """Kill every running Claude. Ctrl-C only reaches the main thread."""
+    for pid in tuple(_running):
+        _kill(pid)
+
+
 def policy(model: str, effort: str) -> str:
     """Identify what decides a review. A stored one is reused while this is the same."""
     rules = hashlib.sha256(f"{SYSTEM}{json.dumps(SCHEMA)}".encode()).hexdigest()
@@ -191,16 +200,22 @@ def _run(command: list[str], prompt: bytes, env: dict[str, str], cwd: str) -> tu
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as process:
+        _running.add(process.pid)
         try:
             output, _ = process.communicate(prompt, timeout=TIMEOUT)
         except subprocess.TimeoutExpired as error:
             raise ReviewError(f"Claude took longer than {TIMEOUT} seconds") from error
         finally:
             # Also on Ctrl-C, and for anything Claude leaves behind.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            _kill(process.pid)
+            _running.discard(process.pid)
             process.wait()
     return process.returncode, output
+
+
+def _kill(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
 
 
 def _parse(code: int, output: bytes) -> Review:
@@ -244,5 +259,5 @@ def _list(findings: tuple[Finding, ...]) -> str:
         where = f" in {finding.path}" if finding.path else ""
         lines.append(f"- {finding.level.name.lower()} {finding.code}{where}: {finding.explanation}")
         if finding.evidence:
-            lines.append(f"  evidence: {finding.evidence}")
+            lines += [f"  > {line}" for line in finding.evidence.split("\n")]
     return "\n".join(lines) or "none"

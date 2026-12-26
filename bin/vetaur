@@ -1,0 +1,11 @@
+#!/usr/bin/python3 -I
+# -I keeps Python from loading modules out of the current directory, which is the
+# package under review.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from vetaur.cli import main  # noqa: E402
+
+sys.exit(main(sys.argv[1:]))
