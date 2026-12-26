@@ -136,6 +136,34 @@ class RunClaude(TempCase):
             json.dumps({"is_error": True, "result": "Not\x1b logged in"}), "Not<U.001B> log"
         )
 
+    def test_failure_is_one_short_line(self) -> None:
+        for script in (
+            """printf '{"is_error": true, "result": "a\\\\nb: looks fine"}'; exit 1""",
+            """printf 'a\\nb: looks fine' >&2; exit 1""",
+        ):
+            self.stub(script)
+            with self.assertRaisesRegex(ReviewError, "a b: looks fine$"):
+                review("prompt", "opus", "low")
+        self.stub("head -c 100000 /dev/zero | tr '\\0' '\\033' >&2; exit 1")
+        with self.assertRaises(ReviewError) as caught:
+            review("prompt", "opus", "low")
+        self.assertEqual(str(caught.exception).count("<U+001B>"), 300)
+
+    def test_only_evidence_keeps_its_lines(self) -> None:
+        text = "a\nb"
+        item = dict.fromkeys(FINDING, text) | {"level": "ask"}
+        found = self.answer(envelope({**ANSWER, "findings": [item]})).findings[0]
+        self.assertEqual({found.code, found.path, found.explanation}, {"a b"})
+        self.assertEqual(found.evidence, text)
+
+    def test_nothing_starts_after_stop(self) -> None:
+        self.stub("echo >ran")
+        self.addCleanup(reviewer._stopped.clear)
+        reviewer.stop()
+        with self.assertRaisesRegex(ReviewError, "stopped"):
+            review("prompt", "opus", "low")
+        self.assertFalse((self.temp / "ran").exists())
+
     def test_exit_code_counts(self) -> None:
         (self.temp / "answer").write_text(envelope(ANSWER))
         self.stub("cat answer; exit 1")
@@ -208,7 +236,9 @@ class RunClaude(TempCase):
         def read(name: str) -> list[str]:
             return (self.temp / name).read_text().splitlines()
 
-        self.assertRegex(read("cwd")[0], r"^/tmp/vetaur-\w+$")
+        private = f"/run/user/{os.getuid()}"
+        parent = private if Path(private).is_dir() else "/tmp"  # noqa: S108
+        self.assertRegex(read("cwd")[0], rf"^{parent}/vetaur-\w+$")
         self.assertFalse(Path(read("cwd")[0]).exists())
         self.assertEqual((read("files"), read("mode")), ([], ["700"]))
         names = {line.partition("=")[0] for line in read("env")}

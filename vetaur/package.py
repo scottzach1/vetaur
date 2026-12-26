@@ -166,10 +166,14 @@ def diff(old: Snapshot, new: Snapshot) -> str:
         out.append(f"=== {name}: {'added' if a is None else 'deleted' if b is None else 'changed'}")
         if (a is not None and a.executable) != (b is not None and b.executable):
             out.append(f"executable: {_yes(a)} -> {_yes(b)}")
-        if (a and is_binary(a, old_critical)) or (b and is_binary(b, new_critical)):
+        before_text, after_text = a.data if a else b"", b.data if b else b""
+        if a and is_binary(a, old_critical):
+            before_text = b""
+        if b and is_binary(b, new_critical):
+            after_text = b""
+        if before_text != (a.data if a else b"") or after_text != (b.data if b else b""):
             out.append(f"binary: {describe(a)} -> {describe(b)}")
-        else:
-            out += _diff_lines(a.data if a else b"", b.data if b else b"", budget)
+        out += _diff_lines(before_text, after_text, budget)
     return "".join(f"{line}\n" for line in out)
 
 

@@ -84,7 +84,9 @@ def load(pkgbase: str) -> State:
     try:
         return _parse(load_json(text), pkgbase)
     except ValueError as error:
-        raise StateError(f"{path} is damaged: {error}") from error
+        raise StateError(
+            f"{path} is damaged: {error}. To start over, run: vetaur forget {pkgbase}"
+        ) from error
 
 
 def save(pkgbase: str, state: State) -> None:

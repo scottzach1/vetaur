@@ -153,8 +153,8 @@ class Hook(CliCase):
         self.answer("note", "block", "ask")
         code, output = self.run_cli(typed=("y\n",))
         self.assertEqual((code, self.approved()), (1, False))
-        self.assertLess(output.index("code-block"), output.index("code-ask"))
-        self.assertLess(output.index("code-ask"), output.index("code-note"))
+        self.assertLess(output.index("code-note"), output.index("code-ask"))
+        self.assertLess(output.index("code-ask"), output.index("code-block"))
         self.assertEqual(self.run_cli(typed=("demo\n",))[0], 0)
         self.assertTrue(self.approved())
 
@@ -168,7 +168,7 @@ class Hook(CliCase):
         self.run_cli()
         self.write("PKGBUILD", PKGBUILD + b"echo \x1b[2K\n")
         self.answer("ask")
-        code, output = self.run_cli(typed=("d\n", "y\n"))
+        code, output = self.run_cli(typed=("?\n", "y\n"))
         self.assertEqual(code, 0)
         self.assertIn("+echo <U+001B>[2K\n", output)
         self.assertNotIn("+pkgname", output)
@@ -180,11 +180,13 @@ class Hook(CliCase):
 
     def test_failed_review(self) -> None:
         self.answer(script="exit 1")
-        for typed in (("\n",), ("r\n", "n\n"), ("b\n", "y\n"), ("d\n", "\x04")):
+        for typed in (("\n",), ("r\n", "n\n"), ("b\n", "y\n"), ("?\n", "\x04")):
             with self.subTest(typed=typed):
                 code, output = self.run_cli(typed=typed)
-                self.assertNotEqual(code, 0, output)
+                self.assertEqual(code, 2, output)
                 self.assertIn("NOT reviewed", output)
+                self.assertNotIn("refused", output)
+                self.assertIn("--ignore demo,demo-docs", output)
         code, output = self.run_cli(typed=("b\n", "demo\n"))
         self.assertEqual(code, 0, output)
         self.assertFalse(self.state.exists(), "building once must store nothing")
@@ -194,19 +196,24 @@ class Hook(CliCase):
         code, output = self.run_cli(typed=("y\n",))
         self.assertEqual((code, self.count()), (2, 0))
         self.assertIn("symlink", output)
+        self.assertIn("--ignore demo\n", output)
         self.assertEqual(self.run_cli(typed=("demo\n",))[0], 0)
         self.assertFalse(self.state.exists())
 
     def test_damaged_state(self) -> None:
         self.state.parent.mkdir(parents=True)
         self.state.write_text("{")
-        self.assertEqual(self.run_cli(typed=("\n",))[0], 2)
+        code, output = self.run_cli(typed=("\n",))
+        self.assertEqual(code, 2)
+        self.assertIn("vetaur forget demo", output)
         self.assertEqual(self.state.read_text(), "{")
 
     def test_missing_name_is_not_a_typed_name(self) -> None:
         self.link("x", "PKGBUILD")
         del self.env["PKGBASE"]
-        self.assertEqual(self.run_cli()[0], 2)
+        code, output = self.run_cli()
+        self.assertEqual(code, 2)
+        self.assertNotIn("--ignore", output)
 
     def test_directory_without_the_hook(self) -> None:
         self.env["PKGBASE"] = "other"  # Only means something in the hook.
@@ -248,6 +255,7 @@ class Hook(CliCase):
         self.answer(script=f"echo evil >>'{self.dir}/PKGBUILD'; exit 1")
         code, output = self.run_cli(typed=("b\n", "demo\n"))
         self.assertEqual(code, 2, output)
+        self.assertIn("changed during the review", output)
 
     def test_other_package_than_paru_builds(self) -> None:
         self.env["PKGBASE"] = "other"
@@ -263,8 +271,41 @@ class Hook(CliCase):
 
     def test_ctrl_c(self) -> None:
         self.answer("ask")
-        self.assertEqual(self.run_cli(typed=("\x03",))[0], 1)
-        self.assertFalse(self.approved())
+        code, output = self.run_cli(typed=("\x03",))
+        self.assertEqual((code, self.approved()), (1, False))
+        self.assertIn("stopped, so nothing was approved", output)
+
+    def test_answer_cannot_bury_a_fact(self) -> None:
+        self.maintainers = None
+        self.answer(*["note"] * 500, *["ask"] * 40)
+        reply = self.temp / "reply"
+        reply.write_text(reply.read_text().replace('"x"', json.dumps("x\n" * 500)))
+        output = self.run_cli(typed=("n\n",))[1]
+        self.assertIn("520 less serious findings are not shown", output)
+        self.assertNotIn("code-note", output)
+        self.assertIn("and 491 more lines", output)
+        self.assertLess(output.count("\n"), 300)
+        self.assertGreater(output.index("maintainer-unknown"), output.rindex("code-ask"))
+        self.assertLess(output[output.index("maintainer-unknown") :].count("\n"), 10)
+
+    def test_notes_are_only_named(self) -> None:
+        self.answer("note")
+        output = self.run_cli()[1]
+        self.assertIn("code-note", output)
+        self.assertNotIn("> x", output)
+
+    def test_any_name_can_be_typed(self) -> None:
+        self.answer("block")
+        self.git("remote", "set-url", "origin", "https://example.org/demo")
+        for name in ("d", "r", " demo "):
+            with self.subTest(name=name):
+                self.write(".SRCINFO", f"pkgbase = {name}\n".encode())
+                self.env["PKGBASE"] = name
+                target = self.temp / name
+                self.dir.rename(target)
+                self.dir = target
+                code, output = self.run_cli(typed=(f"{name}\n",))
+                self.assertEqual(code, 0, output)
 
     def test_without_a_terminal(self) -> None:
         def run() -> int:
@@ -279,6 +320,13 @@ class Hook(CliCase):
 
         self.answer("ask")
         self.assertEqual((run(), self.approved()), (1, False))
+        for text, reply, code in (
+            (b"1", {"levels": ("block",)}, 1),
+            (b"2", {"script": "exit 1"}, 2),
+        ):
+            self.write("PKGBUILD", PKGBUILD + b"#" + text)
+            self.answer(*reply.get("levels", ()), script=str(reply.get("script", "")))
+            self.assertEqual((run(), self.approved()), (code, False))
         self.write("PKGBUILD", PKGBUILD + b"\n")
         self.answer()
         self.assertEqual((run(), self.approved()), (0, True))
@@ -350,16 +398,33 @@ class Commands(CliCase):
         self.git("remote", "set-url", "origin", "https://example.org/demo")
         self.assertIn("only clones from the AUR", self.run_cli("prime", ".")[1])
 
-    def test_ctrl_c_stops_prime_and_claude(self) -> None:
+    def test_prime_does_one_package_once(self) -> None:
+        other = self.temp / "other"
+        self.git("clone", "-q", ".", str(other))
+        url = "https://aur.archlinux.org/demo"
+        subprocess.run(
+            ["/usr/bin/git", "-C", str(other), "remote", "set-url", "origin", url], check=True
+        )
+        code, output = self.run_cli("prime", ".", str(other))
+        self.assertEqual((code, self.count(), self.approved()), (0, 1, True), output)
+        self.assertIn("demo was already given", output)
+
+    def test_signals_stop_prime_and_claude(self) -> None:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number):
+                self.stop_with(number)
+
+    def stop_with(self, number: signal.Signals) -> None:
         child = self.temp / "child"
         self.answer(script=f"echo $$ >'{child}'; sleep 30")
+        child.unlink(missing_ok=True)
         started = time.monotonic()
         process = subprocess.Popen(
             self.command(("prime", ".")), cwd=self.dir, env=self.env, stdout=subprocess.DEVNULL
         )
         while not (child.exists() and child.read_text()):
             time.sleep(0.02)
-        process.send_signal(signal.SIGINT)
+        process.send_signal(number)
         self.assertEqual(process.wait(), 1)
         self.assertLess(time.monotonic() - started, 4)
         self.assertFalse(Path("/proc", child.read_text().strip()).exists())

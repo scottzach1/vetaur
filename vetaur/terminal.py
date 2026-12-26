@@ -8,26 +8,39 @@ from vetaur.model import Finding, Level, Review
 
 COLOURS = {Level.NOTE: "2", Level.ASK: "33", Level.BLOCK: "1;31"}
 MAX_TEXT = 1000
+MAX_LINES = 10
+MAX_FINDINGS = 20
 
 
-def say(text: str = "", colour: str = "") -> None:
+def say(text: str, colour: str = "") -> None:
     if colour and sys.stdout.isatty() and "NO_COLOR" not in os.environ:
         text = f"\x1b[{colour}m{text}\x1b[m"
     print(text, flush=True)
 
 
-def show(facts: tuple[Finding, ...], review: Review, *, brief: bool) -> None:
-    """Show the findings, worst first. Their text is already escaped."""
+def show(facts: tuple[Finding, ...], review: Review) -> None:
+    """Show the findings, worst last, right above the question.
+
+    What Claude says is limited, so that a package which tricked it cannot push the
+    facts off the screen. Notes are only named.
+    """
     say(f"  {_one_line(review.summary)}")
-    for finding in sorted((*facts, *review.findings), key=lambda f: -f.level):
+    said = sorted(review.findings, key=lambda f: -f.level)
+    if len(said) > MAX_FINDINGS:
+        say(f"  {len(said) - MAX_FINDINGS} less serious findings are not shown.")
+    shown = (*said[:MAX_FINDINGS], *facts)
+    for finding in sorted(shown, key=lambda f: (f.level, f.source == "fact")):
         where = f" in {finding.path}" if finding.path else ""
         title = f"  {finding.level.name:5} {_one_line(finding.code)}{_one_line(where)}"
         say(title, COLOURS[finding.level])
-        if brief:
+        if finding.level is Level.NOTE:
             continue
         say(f"        {_one_line(finding.explanation)}")
-        for line in finding.evidence.split("\n") if finding.evidence else ():
+        lines = finding.evidence.split("\n") if finding.evidence else []
+        for line in lines[:MAX_LINES]:
             say(f"        > {_one_line(line)}")
+        if len(lines) > MAX_LINES:
+            say(f"        and {len(lines) - MAX_LINES} more lines")
     if not review.complete:
         say("  Claude could not review everything it was given.", COLOURS[Level.ASK])
     say("  Only the packaging was reviewed, not the software it downloads.", "2")
@@ -45,7 +58,7 @@ def ask(question: str) -> str:
         termios.tcflush(tty, termios.TCIFLUSH)
         os.write(tty, question.encode())
         # The terminal sends one line at a time, and nothing for Ctrl-D.
-        return os.read(tty, 4096).decode(errors="replace").strip()
+        return os.read(tty, 4096).decode(errors="replace").rstrip("\r\n")
     except OSError, termios.error:
         return ""
     finally:

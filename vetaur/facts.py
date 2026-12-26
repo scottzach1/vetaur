@@ -235,10 +235,8 @@ def _sources(entries: tuple[Entry, ...]) -> Iterator[_Source]:
             if "://" not in value and "lp:" not in value:
                 continue
             name, renamed, url = value.partition("::")
-            if not renamed:
+            if not renamed or ("://" not in url and "lp:" not in url):
                 name, url = value.rpartition("/")[2], value
-            elif "://" not in url and "lp:" not in url:
-                url = value
             if url.partition("://")[0].partition("+")[0] != "local":
                 checked = any(s[index : index + 1] not in ([], ["SKIP"]) for s in sums)
                 yield _Source(name, url, checked)
@@ -260,7 +258,7 @@ def _origin(source: str) -> str:
         owner = parts[FORGES[host]] if len(parts) > FORGES[host] else ""
         if ".." in parts or "." in parts or "%" in path or not OWNER.fullmatch(owner):
             return source
-        if owner in NOT_OWNERS:
+        if owner.lower() in NOT_OWNERS:
             return source
         origin = f"{host}/{owner.lower()}"
     return origin if scheme in SECURE else f"{scheme}://{origin}"

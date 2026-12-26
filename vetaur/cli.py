@@ -2,9 +2,9 @@
 
 import os
 import re
+import signal
 import sys
 import tomllib
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,6 +60,9 @@ def main(args: list[str]) -> int:
     """Run a command. Whatever goes wrong, the result is never "allowed"."""
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="backslashreplace")  # type: ignore[union-attr]
+    # Otherwise Python would end at once, and leave Claude running.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.default_int_handler)
     try:
         match args:
             case ["prime", first, *rest]:
@@ -121,7 +124,12 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
     except NotReviewedError as error:
         # There is nothing to retry or to show.
         name = os.environ.get("PKGBASE", "") if hook else directory.resolve().name
-        return build_once(visible_name(name), str(error))
+        name = visible_name(name)
+        say(f"{name} was NOT reviewed: {error}", "1;31")
+        if build_once(name):
+            return ALLOWED
+        how_to_skip([name])
+        return NOT_REVIEWED
     if not case.snapshot.is_aur:
         say(f"{case.name} is not a clone from the AUR, so nothing about it is remembered.")
         say("Files that Git does not track are not reviewed.")
@@ -137,13 +145,18 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
             break
         except NotReviewedError as error:
             say(f"{case.name} was NOT reviewed: {error}", "1;31")
-            answer = choose("[r]etry, show [d]iff, [b]uild once anyway, or stop? ", case)
-            if answer == "b":
-                return build_once(case.name, "", lambda: unchanged(directory, case))
+            question = "[r]etry, [b]uild once anyway, or stop? (? shows the changes): "
+            answer = choose(question, case).strip()
+            if answer == "b" and build_once(case.name):
+                unchanged(directory, case)
+                return ALLOWED
             if answer != "r":
-                return refuse(case)
+                how_to_skip(package_names(case.snapshot))
+                return NOT_REVIEWED
     if not judge(case, review):
-        return refuse(case)
+        say(f"{case.name} was refused.")
+        how_to_skip(package_names(case.snapshot))
+        return REFUSED
     # The files could have changed while Claude or the user was busy.
     unchanged(directory, case)
     remember(case, review)
@@ -163,7 +176,9 @@ def prime(directories: list[Path], config: Config) -> int:
             say(f"{visible_name(str(directory))} was NOT reviewed: {error}", "1;31")
             result = NOT_REVIEWED
             continue
-        if not case.approved:
+        if case.name in (other.name for other in cases):
+            say(f"{visible_name(str(directory))} is skipped, because {case.name} was already given")
+        elif not case.approved:
             cases.append(case)
     say(f"vetaur: {len(cases)} to review")
     with ThreadPoolExecutor(PARALLEL) as pool:
@@ -224,32 +239,28 @@ def judge(case: Case, review: Review) -> bool:
     level = decide(case.facts, review)
     verdict = {Level.NOTE: "looks fine", Level.ASK: "needs your decision", Level.BLOCK: "BLOCKED"}
     say(f"{case.name}: {verdict[level]}", {Level.NOTE: "32"}.get(level, terminal.COLOURS[level]))
-    terminal.show(case.facts, review, brief=level is Level.NOTE)
+    terminal.show(case.facts, review)
     if level is Level.NOTE:
         return True
     if level is Level.ASK:
-        return choose("Allow it? [y/N], or show [d]iff: ", case) in ("y", "yes")
-    return choose(f'To allow it anyway, type "{case.name}", or show [d]iff: ', case) == case.name
+        return choose("Allow it? [y/N, ? shows the changes]: ", case).strip() in ("y", "yes")
+    question = f'To allow it anyway, type "{case.name}" (? shows the changes): '
+    return choose(question, case) == case.name
 
 
 def choose(question: str, case: Case) -> str:
-    """Ask, and show the diff as often as the user wants."""
-    while (answer := ask(question)) == "d":
+    """Ask, and show the diff as often as the user wants. No package is called "?"."""
+    while (answer := ask(question)).strip() == "?":
         empty = Snapshot(case.snapshot.pkgbase, True, (), "")
         say(case.changes or diff(empty, case.snapshot))
     return answer
 
 
-def build_once(name: str, reason: str, before: Callable[[], None] | None = None) -> int:
+def build_once(name: str) -> bool:
     """Let the user build without a review. Nothing is stored, so the next run asks again."""
-    if reason:
-        say(f"{name} was NOT reviewed: {reason}", "1;31")
     say("This is not a pass. A package can make its review fail on purpose.")
-    if not name or ask(f'To build it once without a review, type "{name}": ') != name:
-        return NOT_REVIEWED
-    if before:
-        before()
-    return ALLOWED
+    question = f'To build it once without a review, type "{name}": '
+    return bool(name) and ask(question) == name
 
 
 def unchanged(directory: Path, case: Case) -> None:
@@ -263,11 +274,10 @@ def remember(case: Case, review: Review) -> None:
         state.save(case.snapshot.pkgbase, approval)
 
 
-def refuse(case: Case) -> int:
-    names = ",".join(package_names(case.snapshot)) or case.name
-    say(f"{case.name} was refused. To go on without it, add: --ignore {names}")
-    say("If another package needs it, ignore that one too.")
-    return REFUSED
+def how_to_skip(names: list[str]) -> None:
+    if valid := [name for name in names if PKGBASE.fullmatch(name)]:
+        say(f"To go on without it, add: --ignore {','.join(valid)}")
+        say("If another package needs it, ignore that one too.")
 
 
 def package_names(snapshot: Snapshot) -> list[str]:

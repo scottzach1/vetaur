@@ -305,9 +305,13 @@ class Diff(unittest.TestCase):
         self.assertEqual(len(set(headers)), len(names))
         self.assertIn("=== a<U+0009>b: added", headers)
 
-    def test_binary_turning_into_text_is_described(self) -> None:
+    def test_text_beside_a_binary_is_shown(self) -> None:
         text = diff(snapshot({"f": b"\0"}), snapshot({"f": b"text"}))
         self.assertIn("binary: 1 bytes", text)
+        self.assertIn("\n+text\n", text)
+        text = diff(snapshot({"f": b"text"}), snapshot({"f": b"\0"}))
+        self.assertIn("\n-text\n", text)
+        self.assertNotIn("\n+", text)
 
     def test_binary_is_described(self) -> None:
         text = diff(snapshot({"f": b"\0"}), snapshot({"f": b"\0\0"}))
