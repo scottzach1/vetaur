@@ -288,6 +288,12 @@ class Hook(CliCase):
         self.assertGreater(output.index("maintainer-unknown"), output.rindex("code-ask"))
         self.assertLess(output[output.index("maintainer-unknown") :].count("\n"), 10)
 
+    def test_facts_say_how_many_are_left_out(self) -> None:
+        self.write("PKGBUILD", PKGBUILD + b"".join(b"#%d\0\n" % i for i in range(50)))
+        output = self.run_cli(typed=("n\n",))[1]
+        self.assertIn("and 40 more\n", output)
+        self.assertNotIn("more lines", output)
+
     def test_notes_are_only_named(self) -> None:
         self.answer("note")
         output = self.run_cli()[1]

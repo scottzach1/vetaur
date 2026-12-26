@@ -84,6 +84,7 @@ def main(args: list[str]) -> int:
         say(f"vetaur: {error}")
         return NOT_REVIEWED
     except KeyboardInterrupt:
+        reviewer.stop()  # In case Claude had only just started.
         say("\nvetaur: stopped, so nothing was approved")
         return REFUSED
     except Exception as error:
@@ -182,8 +183,8 @@ def prime(directories: list[Path], config: Config) -> int:
             cases.append(case)
     say(f"vetaur: {len(cases)} to review")
     with ThreadPoolExecutor(PARALLEL) as pool:
-        jobs = [(case, pool.submit(ask_claude, case, config)) for case in cases]
         try:
+            jobs = [(case, pool.submit(ask_claude, case, config)) for case in cases]
             for case, job in jobs:
                 try:
                     review = job.result()

@@ -317,6 +317,13 @@ class Diff(unittest.TestCase):
         text = diff(snapshot({"f": b"\0"}), snapshot({"f": b"\0\0"}))
         self.assertRegex(text, r"binary: 1 bytes, sha256 \w{64} -> 2 bytes, sha256 \w{64}")
 
+    def test_binary_after_the_budget_ran_out(self) -> None:
+        old, new = snapshot({"a": b"1\n2", "z": b"\0"}), snapshot({"a": b"2\n3", "z": b"\0\0"})
+        with mock.patch.object(package, "MAX_WORK", 1):
+            text = diff(old, new)
+        self.assertEqual(text.count("too slow"), 1)
+        self.assertRegex(text, r"binary: .*\n$")
+
     def test_slow_files_are_cut_off_but_complete(self) -> None:
         # Shared lines between different ones cost difflib a full pass each, and
         # it takes no shortcuts when the new file has under 200 lines.

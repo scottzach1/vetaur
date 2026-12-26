@@ -37,10 +37,12 @@ def show(facts: tuple[Finding, ...], review: Review) -> None:
             continue
         say(f"        {_one_line(finding.explanation)}")
         lines = finding.evidence.split("\n") if finding.evidence else []
-        for line in lines[:MAX_LINES]:
+        # Facts are already limited, and end with how many are left out.
+        limit = MAX_LINES if finding.source == "model" else len(lines)
+        for line in lines[:limit]:
             say(f"        > {_one_line(line)}")
-        if len(lines) > MAX_LINES:
-            say(f"        and {len(lines) - MAX_LINES} more lines")
+        if len(lines) > limit:
+            say(f"        and {len(lines) - limit} more lines")
     if not review.complete:
         say("  Claude could not review everything it was given.", COLOURS[Level.ASK])
     say("  Only the packaging was reviewed, not the software it downloads.", "2")

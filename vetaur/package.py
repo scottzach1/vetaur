@@ -173,7 +173,8 @@ def diff(old: Snapshot, new: Snapshot) -> str:
             after_text = b""
         if before_text != (a.data if a else b"") or after_text != (b.data if b else b""):
             out.append(f"binary: {describe(a)} -> {describe(b)}")
-        out += _diff_lines(before_text, after_text, budget)
+        if before_text != after_text:
+            out += _diff_lines(before_text, after_text, budget)
     return "".join(f"{line}\n" for line in out)
 
 
