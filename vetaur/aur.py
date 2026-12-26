@@ -1,11 +1,11 @@
-"""Looks up who maintains a package on the AUR."""
+"""Looks up a package on the AUR."""
 
 import http.client
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import cast
+from typing import NamedTuple, cast
 
 from vetaur.model import as_list, as_str, load_json
 from vetaur.package import PKGBASE
@@ -17,10 +17,19 @@ MAX_NAMES = 20
 USERNAME = re.compile(r"[A-Za-z0-9]+[._-]?[A-Za-z0-9]+")
 
 
-def maintainers(pkgbase: str, pkgnames: list[str]) -> tuple[str, ...] | None:
-    """Return the maintainer and co-maintainers, or None if they are unknown.
+class Info(NamedTuple):
+    """An orphaned package has no maintainers. The rest is only shown, so it may be missing."""
 
-    An orphaned package has none. The AUR can only be asked about package names,
+    maintainers: tuple[str, ...]
+    votes: int | None = None
+    submitted: int | None = None
+    modified: int | None = None
+
+
+def lookup(pkgbase: str, pkgnames: list[str]) -> Info | None:
+    """Return what the AUR says about a package, or None if that is unknown.
+
+    The AUR can only be asked about package names,
     which come from the package itself, so the reply must name the same pkgbase.
     """
     names = [n for n in dict.fromkeys([pkgbase, *pkgnames]) if PKGBASE.fullmatch(n)]
@@ -38,7 +47,7 @@ def maintainers(pkgbase: str, pkgnames: list[str]) -> tuple[str, ...] | None:
     return None
 
 
-def _parse(data: bytes, pkgbase: str) -> tuple[str, ...] | None:
+def _parse(data: bytes, pkgbase: str) -> Info | None:
     for raw in as_list(_object(load_json(data)).get("results")):
         result = _object(raw)
         if result.get("PackageBase") != pkgbase:
@@ -51,8 +60,17 @@ def _parse(data: bytes, pkgbase: str) -> tuple[str, ...] | None:
         names = {as_str(name) for name in people}
         if not all(USERNAME.fullmatch(name) for name in names):
             raise ValueError("unexpected username")
-        return tuple(sorted(names))
+        return Info(
+            tuple(sorted(names)),
+            _number(result.get("NumVotes")),
+            _number(result.get("FirstSubmitted")),
+            _number(result.get("LastModified")),
+        )
     return None
+
+
+def _number(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**32 else None
 
 
 def _object(value: object) -> dict[str, object]:

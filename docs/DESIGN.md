@@ -332,6 +332,11 @@ except a pass is refused. Ctrl-C and end of input mean no. The worst findings co
 last, right above the question. Notes are only listed by title, and the number and
 length of model findings shown is limited, so they cannot push a fact off the screen.
 
+For a new package, also show which other clones in paru's cache need it, and its
+maintainers, age and votes on the AUR. If being new is the only concern, say so and
+ask whether the user wants the package. Claude is not told about the age, votes
+or other clones, because a hijacked package can look just as good on those.
+
 | Outcome | Prompt | Becomes baseline |
 |---|---|---|
 | Pass | none | yes |
@@ -352,6 +357,7 @@ vetaur forget PKGBASE    drop stored approval and review
 ```
 
 `prime` runs up to three model calls at once, then asks about results one by one.
+It skips clones of packages that are not installed, which paru keeps after a removal.
 Installed packages with no paru clone are not covered; they get a full review at
 their next update, without the `first-install` question.
 

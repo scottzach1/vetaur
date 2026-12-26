@@ -7,6 +7,7 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from vetaur import aur, facts, reviewer, state, terminal
@@ -45,6 +46,7 @@ class Case:
     maintainers: tuple[str, ...] | None
     changes: str
     facts: tuple[Finding, ...]
+    about: tuple[str, ...] = ()  # Helps to decide about a new package. Claude is not told.
 
     @property
     def name(self) -> str:
@@ -119,7 +121,7 @@ def load_config() -> Config:
 def check(directory: Path, config: Config, *, hook: bool) -> int:
     """Review the package in a directory, and ask if it is not a plain pass."""
     try:
-        case = prepare(directory)
+        case = prepare(directory, hook=hook)
         if hook and case.snapshot.is_aur and os.environ.get("PKGBASE") != case.snapshot.pkgbase:
             raise SnapshotError("this is not the package that paru is about to build")
     except NotReviewedError as error:
@@ -167,9 +169,16 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
 def prime(directories: list[Path], config: Config) -> int:
     """Review the committed files, which paru will reset to, and approve them."""
     cases: list[Case] = []
+    absent: list[str] = []
+    installed = facts.installed_pkgbases()
     result = ALLOWED
     for directory in directories:
         try:
+            snapshot = read_snapshot(directory, committed=True)
+            if snapshot.is_aur and snapshot.pkgbase not in installed:
+                # paru keeps clones of what was removed, or was never installed.
+                absent.append(snapshot.pkgbase)
+                continue
             case = prepare(directory, committed=True)
             if not case.snapshot.is_aur:
                 raise SnapshotError("only clones from the AUR can be primed")
@@ -181,7 +190,9 @@ def prime(directories: list[Path], config: Config) -> int:
             say(f"{visible_name(str(directory))} is skipped, because {case.name} was already given")
         elif not case.approved:
             cases.append(case)
-    say(f"vetaur: {len(cases)} to review")
+    if absent:
+        say(f"Skipped, because they are not installed: {', '.join(absent)}")
+    say(f"vetaur: {len(cases)} to review. This installs nothing.")
     with ThreadPoolExecutor(PARALLEL) as pool:
         try:
             jobs = [(case, pool.submit(ask_claude, case, config)) for case in cases]
@@ -204,7 +215,7 @@ def prime(directories: list[Path], config: Config) -> int:
     return result
 
 
-def prepare(directory: Path, *, committed: bool = False) -> Case:
+def prepare(directory: Path, *, committed: bool = False, hook: bool = False) -> Case:
     snapshot = read_snapshot(directory, committed=committed)
     if not snapshot.is_aur:
         found = facts.find_facts(snapshot, None, "", None, installed=False)
@@ -213,11 +224,38 @@ def prepare(directory: Path, *, committed: bool = False) -> Case:
     case = Case(snapshot, stored, None, "", ())
     if case.approved:
         return case  # No network and no writes for an unchanged package.
-    people = aur.maintainers(snapshot.pkgbase, package_names(snapshot))
+    info = aur.lookup(snapshot.pkgbase, package_names(snapshot))
+    people = info.maintainers if info else None
     changes = diff(stored.approved.snapshot, snapshot) if stored.approved else ""
     installed = snapshot.pkgbase in facts.installed_pkgbases()
     found = facts.find_facts(snapshot, stored.approved, changes, people, installed=installed)
-    return Case(snapshot, stored, people, changes, found)
+    about: list[str] = []
+    if not stored.approved and not installed:
+        if hook:
+            needed = facts.needed_by(snapshot, directory.resolve().parent)
+            about.append(why_here(needed))
+        if info:
+            about.append(standing(info))
+    return Case(snapshot, stored, people, changes, found, tuple(about))
+
+
+def why_here(needed: list[str]) -> str:
+    if not needed:
+        return "No other package in paru's cache needs it, so it is probably one you asked for."
+    more = f" and {len(needed) - 5} more" if len(needed) > 5 else ""
+    return f"In paru's cache, it is needed by: {', '.join(needed[:5])}{more}"
+
+
+def standing(info: aur.Info) -> str:
+    """Describe a package's standing on the AUR. A hijacked one can look just as good."""
+    parts = [f"maintained by {', '.join(info.maintainers) or 'nobody'}"]
+    if info.submitted is not None:
+        parts.append(f"first submitted {date.fromtimestamp(info.submitted)}")
+    if info.modified is not None:
+        parts.append(f"last updated {date.fromtimestamp(info.modified)}")
+    if info.votes is not None:
+        parts.append(f"{info.votes} votes")
+    return f"On the AUR: {', '.join(parts)}"
 
 
 def ask_claude(case: Case, config: Config) -> Review:
@@ -238,13 +276,19 @@ def ask_claude(case: Case, config: Config) -> Review:
 def judge(case: Case, review: Review) -> bool:
     """Show the result, and ask unless it is a plain pass."""
     level = decide(case.facts, review)
+    reasons = {(f.source, f.code) for f in (*case.facts, *review.findings) if f.level > Level.NOTE}
+    only_new = review.complete and reasons == {("fact", "first-install")}
     verdict = {Level.NOTE: "looks fine", Level.ASK: "needs your decision", Level.BLOCK: "BLOCKED"}
-    say(f"{case.name}: {verdict[level]}", {Level.NOTE: "32"}.get(level, terminal.COLOURS[level]))
+    text = "nothing suspicious found, but it is new here" if only_new else verdict[level]
+    say(f"{case.name}: {text}", {Level.NOTE: "32"}.get(level, terminal.COLOURS[level]))
     terminal.show(case.facts, review)
+    for line in case.about:
+        say(f"  {line}")
     if level is Level.NOTE:
         return True
     if level is Level.ASK:
-        return choose("Allow it? [y/N, ? shows the changes]: ", case).strip() in ("y", "yes")
+        question = "Do you want this package?" if only_new else "Allow it?"
+        return choose(f"{question} [y/N, ? shows the changes]: ", case).strip() in ("y", "yes")
     question = f'To allow it anyway, type "{case.name}" (? shows the changes): '
     return choose(question, case) == case.name
 

@@ -22,7 +22,8 @@ import sys
 sys.path.insert(0, {root!r})
 from pathlib import Path
 from vetaur import aur, cli, facts, reviewer
-aur.maintainers = lambda pkgbase, names: {maintainers!r}
+people = {maintainers!r}
+aur.lookup = lambda *_: None if people is None else aur.Info(people, 7, 86400 * 365, 86400 * 366)
 facts.PACMAN = Path({temp!r}, "pacman")
 reviewer.CLAUDE = {claude!r}
 reviewer.TIMEOUT = 5
@@ -382,21 +383,69 @@ class Commands(CliCase):
         with mock.patch.object(cli, "load_config", side_effect=RuntimeError("x\x1b")):
             self.assertEqual(cli.main(["."]), 2)
 
-    def test_prime(self) -> None:
-        other = self.temp / "other"
+    def clone(self, name: str, srcinfo: bytes = b"") -> Path:
+        """Make another AUR clone beside this one, as in paru's cache."""
+        other = self.dir.parent / name
         self.git("clone", "-q", ".", str(other))
-        config = ["/usr/bin/git", "-C", str(other), "remote", "set-url", "origin"]
-        subprocess.run([*config, "https://aur.archlinux.org/other"], check=True)
+        git = ["/usr/bin/git", "-C", str(other), "-c", "user.name=x", "-c", "user.email=x@x"]
+        url = f"https://aur.archlinux.org/{name}"
+        subprocess.run([*git, "remote", "set-url", "origin", url], check=True)
+        if srcinfo:
+            (other / ".SRCINFO").write_bytes(srcinfo)
+            subprocess.run([*git, "commit", "-q", "-a", "-m", "x"], check=True)
+        return other
+
+    def test_prime(self) -> None:
         # Left over from a build. paru resets it, so it must not be approved.
         self.write("PKGBUILD", b"pkgver=9\n")
-        code, output = self.run_cli("prime", ".", str(other), typed=("n\n",))
-        # "other" is not installed, so it asks. "demo" passes.
-        self.assertEqual((code, self.count(), self.approved()), (1, 2, True), output)
+        code, output = self.run_cli("prime", ".")
+        self.assertEqual((code, self.count(), self.approved()), (0, 1, True), output)
         self.git("checkout", "-q", "-f", "HEAD", "--", ".")
         code, output = self.run_cli()
-        self.assertEqual((code, self.count()), (0, 2), output)
-        code, _ = self.run_cli("prime", ".", str(other), typed=("y\n",))
-        self.assertEqual((code, self.count()), (0, 2))
+        self.assertEqual((code, self.count()), (0, 1), output)
+
+    def test_prime_skips_what_is_not_installed(self) -> None:
+        other = self.clone("other")
+        code, output = self.run_cli("prime", ".", str(other))
+        self.assertEqual((code, self.count()), (0, 1), output)
+        self.assertIn("not installed: other\n", output)
+
+    def test_explains_a_new_package(self) -> None:
+        other = self.clone(
+            "other", b"pkgbase = other\npkgname = other\nprovides = tool=2\ndepends = tool\n"
+        )
+        self.env["PKGBASE"] = "other"
+
+        def run(answer: str) -> tuple[int, str]:
+            return self.run_cli("--hook", str(other), typed=(answer,))
+
+        code, output = run("n\n")
+        self.assertEqual(code, 1)
+        for text in (
+            "nothing suspicious found, but it is new here",
+            "it is probably one you asked for",
+            "On the AUR: maintained by me, first submitted 1971-01-0",
+            "7 votes",
+            "Do you want this package?",
+        ):
+            self.assertIn(text, output)
+        self.clone("wants", b"pkgname = wants\nmakedepends_x86_64 = tool>=1\n")
+        self.clone("ignores", b"pkgname = ignores\noptdepends = tool\n")
+        self.assertIn("it is needed by: wants\n", run("n\n")[1])
+        self.assertEqual(run("y\n")[0], 0)
+
+    def test_new_package_with_a_concern_is_not_called_clean(self) -> None:
+        other = self.clone("other")
+        self.answer("ask")
+        reply = self.temp / "reply"
+        reply.write_text(reply.read_text().replace("code-ask", "first-install"))
+        output = self.run_cli(str(other), typed=("n\n",))[1]
+        self.assertNotIn("nothing suspicious", output)
+        self.assertIn("Allow it?", output)
+        self.answer()
+        reply.write_text(reply.read_text().replace("true", "false"))
+        (other / "PKGBUILD").write_bytes(PKGBUILD + b"#\n")
+        self.assertIn("Allow it?", self.run_cli(str(other), typed=("n\n",))[1])
 
     def test_prime_goes_on_after_a_failure(self) -> None:
         code, output = self.run_cli("prime", "/nonexistent", ".")

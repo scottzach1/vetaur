@@ -20,7 +20,8 @@ PreBuildCommand = /usr/local/bin/vetaur --hook .
 ```
 
 paru then has every new or changed AUR package reviewed before it builds. An
-unchanged one costs nothing. To approve what paru has already cached:
+unchanged one costs nothing. To review and approve the
+installed packages in its cache, which installs nothing:
 
 ```sh
 vetaur prime ~/.cache/paru/clone/*

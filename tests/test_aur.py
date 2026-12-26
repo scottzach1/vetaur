@@ -51,12 +51,19 @@ class Maintainers(unittest.TestCase):
 
     def ask(self, body: bytes, *names: str) -> tuple[str, ...] | None:
         self.body = body
-        return aur.maintainers("demo", list(names))
+        info = aur.lookup("demo", list(names))
+        return info.maintainers if info else None
 
     def test_reads_everyone_who_can_change_the_package(self) -> None:
         self.assertEqual(self.ask(reply(SHARED)), ("adam", "zoe"))
         self.assertEqual(self.ask(reply({**ORPHAN, "Maintainer": "zoe"})), ("zoe",))
         self.assertEqual(self.ask(reply(ORPHAN)), ())
+
+    def test_other_details_are_optional(self) -> None:
+        self.body = reply({**ORPHAN, "NumVotes": 3, "FirstSubmitted": 1, "LastModified": 2})
+        self.assertEqual(aur.lookup("demo", []), aur.Info((), 3, 1, 2))
+        self.body = reply({**ORPHAN, "NumVotes": -1, "FirstSubmitted": 1e9, "LastModified": 10**20})
+        self.assertEqual(aur.lookup("demo", []), aur.Info((), None, None, None))
 
     def test_ignores_other_packages(self) -> None:
         other = {**SHARED, "PackageBase": "other"}

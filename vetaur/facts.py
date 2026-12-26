@@ -7,14 +7,16 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from vetaur.model import Entry, Finding, Level, Snapshot
+from vetaur.model import Entry, Finding, Level, Snapshot, SnapshotError
 from vetaur.package import (
     BLANK,
+    PKGBASE,
     TOO_SLOW,
     critical_paths,
     describe,
     install_names,
     is_binary,
+    read_snapshot,
     srcinfo,
     visible_name,
 )
@@ -39,6 +41,7 @@ FORGES = {
     "git.sr.ht": 0,
 }
 NOT_OWNERS = {"api", "raw"}
+DEPENDS = {"depends", "makedepends", "checkdepends"}
 URL = re.compile(r"([a-z][a-z0-9+]*)://([A-Za-z0-9.-]+)(?::\d+)?(?:/([^?#]*))?(?:[?#].*)?")
 OWNER = re.compile(r"~?[A-Za-z0-9_][A-Za-z0-9._-]*")
 VCS = re.compile(r"(?:git|svn|hg|bzr|fossil)(?:\+|://)")
@@ -56,7 +59,7 @@ RULES: dict[str, tuple[Level, str]] = {
     "agent-config": (Level.BLOCK, "Coding agents and editors can run this by themselves."),
     "maintainer-changed": (Level.ASK, "Someone else can now change this package."),
     "maintainer-unknown": (Level.ASK, "The maintainers could not be compared."),
-    "first-install": (Level.ASK, "You have not approved or installed this package before."),
+    "first-install": (Level.ASK, "It is not installed, and you have not approved it before."),
     "source-origin-added": (Level.ASK, "It downloads from a place it did not use before."),
     "install-script-added": (Level.ASK, "It would run as root when installed."),
     "binary-changed": (Level.ASK, "Nobody can review this file by reading it."),
@@ -99,6 +102,32 @@ def installed_pkgbases() -> frozenset[str]:
         lines = file.read_text(errors="replace").split("\n")
         names.update(b for a, b in itertools.pairwise(lines) if a == "%BASE%")
     return frozenset(names)
+
+
+def needed_by(snapshot: Snapshot, clones: Path) -> list[str]:
+    """Return which other clones say that they need this package.
+
+    paru fetches everything before it builds, so this explains a dependency. It is
+    only shown, because packages can claim anything.
+    """
+    names = {value for key, value in srcinfo(snapshot.entries) if key == "pkgname"}
+    names |= {_bare(v) for k, v in srcinfo(snapshot.entries) if k.partition("_")[0] == "provides"}
+    found: list[str] = []
+    for clone in sorted(clones.iterdir()):
+        if clone.name == snapshot.pkgbase or not PKGBASE.fullmatch(clone.name):
+            continue
+        try:
+            entries = read_snapshot(clone, committed=True).entries
+        except SnapshotError:
+            continue
+        if any(k.partition("_")[0] in DEPENDS and _bare(v) in names for k, v in srcinfo(entries)):
+            found.append(clone.name)
+    return found
+
+
+def _bare(dependency: str) -> str:
+    """Drop the version from a dependency."""
+    return re.split("[<>=]", dependency, maxsplit=1)[0]
 
 
 def _added(
