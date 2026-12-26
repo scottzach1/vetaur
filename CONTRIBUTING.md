@@ -66,7 +66,8 @@ git config core.hooksPath dev/hooks
 1. Branch from `main` as `type/short-name`, for example `feat/snapshot`.
 2. Commit in small steps that each pass `dev/check`. It needs
    [uv](https://docs.astral.sh/uv/), which fetches the linter and type checker.
-3. Review the full diff locally with Gemini Neon, and deal with its findings.
+3. Review the full diff locally with Gemini Neon, or Claude Fable when Neon is not
+   available, and deal with the findings.
 4. Open a pull request that links its issue. Its title follows the same format.
 5. Once approved, rebase onto `main`, push the branch again, then fast-forward
    `main` and push it. GitHub marks the pull request as merged.
