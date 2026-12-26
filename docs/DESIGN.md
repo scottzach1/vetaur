@@ -1,7 +1,7 @@
 # vetaur: design
 
 Status: draft 3, revised after an independent review and a recheck against real
-packages (section 13). Nothing is implemented yet.
+packages (section 13). Step 1 of the build order (section 11) is implemented.
 
 `vetaur` has Claude review an AUR package's build files before anything from
 the package runs, then allows or blocks the build. It is a standalone command
@@ -171,7 +171,11 @@ it must flag any that the packaging runs.
 ### Diffs
 
 Compare stored and current bytes by path, and produce unified diffs with
-`difflib`. No git diff, attributes or external tools.
+`difflib`. No git diff, attributes or external tools. Compare the real content
+and escape only the output, or two different lines could look the same.
+
+A file built for it can keep `difflib` busy for minutes. When the old and new line
+counts multiply to more than 16 million, list both versions in full instead.
 
 ### State
 
@@ -340,6 +344,11 @@ effort = "medium"
 There is no option to pass on failure or to skip packages.
 
 ## 9. Testing
+
+`dev/check` runs everything. uv installs its two tools, ruff and mypy, from a lock
+file with hashes: wheels only, and nothing published in the last week. The tests use
+`unittest` and the system Python, and one of them fails if vetaur imports anything
+outside the standard library.
 
 - **Unit:** decision table, digests, diffs, state rules 1 to 5, schema checks.
 - **Hostile input, no model:** symlinked PKGBUILD and `.claude`, NUL and invalid
