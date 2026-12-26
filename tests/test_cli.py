@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.helpers import PKGBUILD, PackageCase
-from vetaur import cli, version
+from vetaur import cli, package, version
 
 ROOT = Path(__file__).resolve().parent.parent
 # The launcher, but with a test AUR, pacman and Claude in place of the real ones.
@@ -582,6 +582,25 @@ class Log(CliCase):
         config.write_text("x = 1")
         self.assertRegex(self.logged(), "^4 FAILED on demo: unknown setting")
 
+    def test_other_commands_are_not_reviews(self) -> None:
+        self.assertRegex(self.logged("forget", "../demo"), "^4 FAILED on forget ../demo: ")
+
+    def test_nothing_is_logged_as_allowed_if_it_was_not(self) -> None:
+        self.run_cli()
+        self.log.unlink()
+        read, write = os.pipe()
+        os.close(read)
+        process = subprocess.run(
+            self.command(("--hook", ".")),
+            cwd=self.dir,
+            env=self.env,
+            stdout=write,
+            stderr=subprocess.DEVNULL,
+        )
+        os.close(write)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertNotIn("ALLOWED", self.log.read_text())
+
     def test_changed_files_are_not_logged_as_approved(self) -> None:
         self.answer(script=f"echo evil >>'{self.dir}/PKGBUILD'")
         self.assertRegex(self.logged(), "^4 NOT REVIEWED demo: the files changed")
@@ -613,6 +632,32 @@ class Version(CliCase):
         self.write("PKGBUILD", PKGBUILD + b"#\n")
         self.assertIn("newer vetaur. To get", self.run_cli()[1])
         self.assertNotIn("newer vetaur", self.run_cli()[1], "unchanged packages are quick")
+
+    def test_origin_that_does_not_answer(self) -> None:
+        # Git runs this as the program that connects, so it stands in for a stalled ssh.
+        ssh = self.temp / "ssh"
+        ssh.write_text(
+            f"#!/bin/sh\necho $$ $SSH_AUTH_SOCK $HTTPS_PROXY >'{self.temp}/ran'\nsleep 30\n"
+        )
+        ssh.chmod(0o755)
+        self.git("config", "core.sshCommand", "x")
+        self.git("remote", "set-url", "origin", "ssh://git@example.org/x")
+        started = time.monotonic()
+        with (
+            mock.patch.object(version, "HERE", self.dir),
+            mock.patch.object(version, "TIMEOUT", 0.5),
+            mock.patch.dict(os.environ, SSH_AUTH_SOCK="agent", HTTPS_PROXY="proxy"),
+            mock.patch.dict(package.GIT_ENV, PATH=f"{self.temp}:/usr/bin"),
+        ):
+            self.assertIsNone(version.outdated())
+        self.assertLess(time.monotonic() - started, 5)
+        pid, *passed = (self.temp / "ran").read_text().split()
+        self.assertEqual(passed, ["agent", "proxy"])
+        for _ in range(100):
+            if not Path("/proc", pid).exists():
+                break
+            time.sleep(0.02)
+        self.assertFalse(Path("/proc", pid).exists(), "left running")
 
     def test_compares_with_the_origin(self) -> None:
         self.git("branch", "-M", "main")

@@ -100,7 +100,8 @@ def main(args: list[str]) -> int:
         say(f"vetaur: {visible_name(str(error))}")
         return BAD_USAGE
     except NotReviewedError as error:
-        record(WARNING, f"NOT REVIEWED {where}: {error}")
+        what = "FAILED on" if args[0] == "forget" else "NOT REVIEWED"
+        record(WARNING, f"{what} {where}: {error}")
         say(f"vetaur: {error}")
         return NOT_REVIEWED
     except KeyboardInterrupt:
@@ -153,8 +154,8 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
         if build_once(name):
             record(WARNING, f"ALLOWED ONCE WITHOUT REVIEW {name}: {error}")
             return ALLOWED
-        record(WARNING, f"NOT REVIEWED {name}: {error}")
         how_to_skip([name])
+        record(WARNING, f"NOT REVIEWED {name}: {error}")
         return NOT_REVIEWED
     if not case.snapshot.is_aur:
         say(f"{case.name} is not a clone from the AUR, so nothing about it is remembered.")
@@ -162,8 +163,8 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
         if hook:
             say("paru has already run code from this PKGBUILD.", "33")
     if case.approved:
-        record(INFO, f"ALLOWED {case.label}: unchanged since it was approved")
         say(f"vetaur: {case.name} has not changed since you approved it")
+        record(INFO, f"ALLOWED {case.label}: unchanged since it was approved")
         return ALLOWED
     say_if_outdated()
     while True:
@@ -180,13 +181,13 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
                 record(WARNING, f"ALLOWED ONCE WITHOUT REVIEW {case.label}: {error}")
                 return ALLOWED
             if answer != "r":
-                record(WARNING, f"NOT REVIEWED {case.label}: {error}")
                 how_to_skip(package_names(case.snapshot))
+                record(WARNING, f"NOT REVIEWED {case.label}: {error}")
                 return NOT_REVIEWED
     if not judge(case, review):
-        record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
         say(f"{case.name} was refused.")
         how_to_skip(package_names(case.snapshot))
+        record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
         return REFUSED
     # The files could have changed while Claude or the user was busy.
     unchanged(directory, case)

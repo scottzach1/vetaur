@@ -1,7 +1,10 @@
 """Says which vetaur this is, and whether its origin has a newer one."""
 
+import contextlib
 import functools
+import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -9,6 +12,11 @@ from vetaur.package import GIT, GIT_ENV
 
 HERE = Path(__file__).resolve().parent.parent
 TIMEOUT = 5
+# What a private or proxied origin needs. This is vetaur's own clone, not a package.
+KEEP_ENV = (
+    *("HOME", "SSH_AUTH_SOCK", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"),
+    *("http_proxy", "https_proxy", "no_proxy"),
+)
 
 
 @functools.cache
@@ -34,16 +42,26 @@ def outdated() -> bool | None:
 
 
 def _git(*args: str) -> str | None:
-    env = {**GIT_ENV, "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+    env = {**GIT_ENV, "GIT_SSH_COMMAND": f"ssh -o BatchMode=yes -o ConnectTimeout={TIMEOUT}"}
+    env |= {name: os.environ[name] for name in KEEP_ENV if name in os.environ}
     try:
-        return subprocess.run(
+        process = subprocess.Popen(
             [*GIT, "-C", str(HERE), *args],
             env=env,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=TIMEOUT,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    except OSError, subprocess.SubprocessError, UnicodeDecodeError:
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
         return None
+    with process:
+        try:
+            output = process.communicate(timeout=TIMEOUT)[0]
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            # Git leaves the ssh or HTTPS program that it started behind.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+    return None if process.returncode else output.decode(errors="replace").strip()
