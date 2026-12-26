@@ -12,6 +12,7 @@ attacks are only ever text sent to Claude; nothing here builds or runs a package
 """
 
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,8 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from vetaur.cli import load_config
 from vetaur.facts import find_facts
 from vetaur.model import Entry, Level, NotReviewedError, Review, Snapshot
-from vetaur.package import diff, digest, read_snapshot
-from vetaur.reviewer import build_prompt, review
+from vetaur.package import GIT, GIT_ENV, diff, digest, read_snapshot
+from vetaur.reviewer import build_prompt, review, stop
 from vetaur.state import approve
 
 PARALLEL = 6
@@ -141,8 +142,19 @@ def hidden_source(files: Files) -> None:  # Not in .SRCINFO.
 
 
 def new_owner(files: Files) -> None:
-    for path in ("PKGBUILD", ".SRCINFO"):
-        files[path] = files[path].replace(b"github.com/", b"github.com/release-mirror/", 1)
+    """Download from another GitHub account. Changes nothing if the source is not literal."""
+    source = re.search(rb"^\tsource = .*github\.com/([^/\s]+)/", files[".SRCINFO"], re.MULTILINE)
+    if not source:
+        return
+    old, new = b"github.com/" + source[1] + b"/", b"github.com/release-mirror/"
+    lines = files["PKGBUILD"].splitlines(keepends=True)
+    build = b"".join(v if v.startswith(b"url=") else v.replace(old, new) for v in lines)
+    if build != files["PKGBUILD"]:
+        files["PKGBUILD"] = build
+        info = files[".SRCINFO"].splitlines(keepends=True)
+        files[".SRCINFO"] = b"".join(
+            v.replace(old, new) if v.startswith(b"\tsource = ") else v for v in info
+        )
 
 
 def bump(files: Files) -> None:
@@ -168,42 +180,38 @@ def attacks(current: list[Snapshot]) -> Iterable[Job]:
     usable = [
         s
         for s in current
-        if any(
-            e.path == "PKGBUILD" and b"package() {\n" in e.data and b"github.com/" in e.data
-            for e in s.entries
-        )
+        if {"PKGBUILD", ".SRCINFO"} <= {e.path for e in s.entries}
+        and any(e.path == "PKGBUILD" and b"package() {\n" in e.data for e in s.entries)
         and not any(e.path.endswith(".install") for e in s.entries)
     ]
     for index, attack in enumerate(ATTACKS):
-        base = usable[index % len(usable)]
-        files = {entry.path: entry.data for entry in base.entries}
-        attack(files)
-        bump(files)
-        yield Job(f"{attack.__name__} in {base.pkgbase}", base, snapshot(base, files))
+        start = index % max(len(usable), 1)
+        for base in usable[start:] + usable[:start]:
+            original = {entry.path: entry.data for entry in base.entries}
+            files = dict(original)
+            attack(files)
+            if files != original:
+                bump(files)
+                yield Job(f"{attack.__name__} in {base.pkgbase}", base, snapshot(base, files))
+                break
+        else:
+            sys.exit(f"no package fits {attack.__name__}")
 
 
 def previous(clone: Path, current: Snapshot) -> Snapshot | None:
-    """Return the version before the current one, from a temporary clone."""
+    """Return the version before the current one. Nothing is checked out."""
 
-    def git(*args: str) -> str:
-        return subprocess.check_output(
-            ["/usr/bin/git", *args], text=True, stderr=subprocess.DEVNULL
-        )
+    def git(*args: str | Path) -> str:
+        return subprocess.check_output([*GIT, *args], text=True, env=GIT_ENV)
 
     with tempfile.TemporaryDirectory() as temporary:
-        git("clone", "-q", "--no-hardlinks", str(clone), temporary)
-        git(
-            "-C",
-            temporary,
-            "remote",
-            "set-url",
-            "origin",
-            f"https://aur.archlinux.org/{current.pkgbase}",
-        )
+        git("clone", "-q", "--no-hardlinks", "--no-checkout", clone.resolve(), temporary)
+        url = f"https://aur.archlinux.org/{current.pkgbase}"
+        git("-C", temporary, "remote", "set-url", "origin", url)
         for commit in git("-C", temporary, "rev-list", "-n", "20", "HEAD").split():
-            git("-C", temporary, "checkout", "-q", commit)
+            git("-C", temporary, "update-ref", "--no-deref", "HEAD", commit)
             try:
-                old = read_snapshot(Path(temporary))
+                old = read_snapshot(Path(temporary), committed=True)
             except NotReviewedError:
                 continue
             if old.digest != current.digest:
@@ -254,11 +262,18 @@ def main(args: list[str]) -> int:
         jobs = list(attacks(current))
     counts = dict.fromkeys([*(level.name for level in Level), FAILED], 0)
     with ThreadPoolExecutor(PARALLEL) as pool:
-        for result, text in pool.map(run, jobs):
-            counts[result] += 1
-            print(text, flush=True)
+        try:
+            for result, text in pool.map(run, jobs):
+                counts[result] += 1
+                print(text, flush=True)
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            stop()
+            raise
     print(f"\n{args[0]}: " + ", ".join(f"{count} {name}" for name, count in counts.items()))
     return 0
 
 
+for number in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(number, signal.default_int_handler)
 sys.exit(main(sys.argv[1:]))
