@@ -133,7 +133,13 @@ def diff(old: Snapshot, new: Snapshot) -> str:
     old_critical, new_critical = critical_paths(old.entries), critical_paths(new.entries)
     out: list[str] = []
     budget = _Budget()
-    for path in sorted(before.keys() | after.keys(), key=os.fsencode):
+    critical = old_critical | new_critical
+
+    def order(path: str) -> tuple[bool, bool, bytes]:
+        # What matters most goes first, so other files cannot use up its budget.
+        return path != "PKGBUILD", path not in critical, os.fsencode(path)
+
+    for path in sorted(before.keys() | after.keys(), key=order):
         a, b = before.get(path), after.get(path)
         if a == b:
             continue
@@ -234,15 +240,18 @@ def _read_file(root: int, path: str, limit: int) -> tuple[bytes, bool]:
 
 
 def _check_size(entries: tuple[Entry, ...]) -> None:
-    """Refuse what would not fit in one review. There is no partial review."""
+    """Refuse what would not fit in one review. There is no partial review.
+
+    Text counts as it will be shown, because escapes can make it 8 times longer.
+    """
     critical = critical_paths(entries)
     text = binary = 0
     for entry in entries:
-        text += len(os.fsencode(entry.path))
+        text += len(visible_name(entry.path).encode())
         if is_binary(entry, critical):
             binary += len(entry.data)
         else:
-            text += len(entry.data)
+            text += len(visible_text(entry.data).encode())
     if text > MAX_TEXT:
         raise SnapshotError(f"{text} bytes of text is over the limit of {MAX_TEXT}")
     if binary > MAX_BINARY:

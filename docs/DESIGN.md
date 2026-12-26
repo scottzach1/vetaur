@@ -149,10 +149,10 @@ exception is treated the same way, never as a pass.
 - Refuse the package, with `SnapshotError`, if any tracked entry is a symlink, a
   submodule, missing or unreadable, or if there is no tracked `PKGBUILD`. None of
   the 29 cached repositories is affected.
-- Refuse more than 1,000 files, more than 256 KB of text (including file names) or
-  more than 2 MB of binaries. **There is no partial review**, so padding cannot
-  push a file out of view. A few patch-heavy packages will be refused; that is the
-  accepted cost.
+- Refuse more than 1,000 files, more than 256 KB of text (including file names,
+  and counted after escaping) or more than 2 MB of binaries. **There is no partial
+  review**, so padding cannot push a file out of view. A few patch-heavy packages
+  will be refused; that is the accepted cost.
 - A package is an AUR package if its `origin` is
   `https://aur.archlinux.org/<pkgbase>`, with or without `.git`. paru clones
   without it. In hook mode `PKGBASE` must match.
@@ -182,7 +182,8 @@ Text that already looks like an escape is escaped too, for the same reason.
 
 A file built for it can keep `difflib` busy for minutes, so each package gets a
 fixed number of line comparisons. Once they run out, list both versions of the
-remaining files in full.
+remaining files in full. Compare the PKGBUILD first, then the other critical files,
+so that no other file can bury a change to them.
 
 ### State
 
@@ -232,6 +233,7 @@ about additions need a baseline to compare with.
 | `source-origin-added` | ASK | New source origin in `.SRCINFO` |
 | `install-script-added` | ASK | New install script or `*.hook` |
 | `binary-changed` | ASK | New or changed binary, except `keys/pgp/*.asc` |
+| `diff-too-slow` | ASK | The diff ran out of line comparisons |
 | `invalid-utf8` | ASK | Invalid bytes in a critical file |
 | `checksum-skipped` | NOTE | A non-VCS source newly uses `SKIP` |
 
