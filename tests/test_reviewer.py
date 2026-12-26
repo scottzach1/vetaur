@@ -201,17 +201,6 @@ class RunClaude(TempCase):
         pid = (self.temp / "child").read_text().strip()
         self.assertFalse(Path("/proc", pid).exists(), "running, or not cleaned up")
 
-    def assert_gone(self, pid: int) -> None:
-        for _ in range(100):
-            try:
-                state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
-            except FileNotFoundError:
-                return
-            if state == "Z":
-                return
-            time.sleep(0.02)
-        self.fail("still running")
-
     def test_starts_isolated(self) -> None:
         # Called from a hostile package, with hostile variables.
         package = self.temp / "package"

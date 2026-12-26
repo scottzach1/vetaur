@@ -653,11 +653,7 @@ class Version(CliCase):
         self.assertLess(time.monotonic() - started, 5)
         pid, *passed = (self.temp / "ran").read_text().split()
         self.assertEqual(passed, ["agent", "proxy"])
-        for _ in range(100):
-            if not Path("/proc", pid).exists():
-                break
-            time.sleep(0.02)
-        self.assertFalse(Path("/proc", pid).exists(), "left running")
+        self.assert_gone(int(pid))
 
     def test_compares_with_the_origin(self) -> None:
         self.git("branch", "-M", "main")
