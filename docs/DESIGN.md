@@ -381,7 +381,8 @@ There is no option to pass on failure or to skip packages.
 `dev/check` runs everything. uv installs its two tools, ruff and mypy, from a lock
 file with hashes: wheels only, and nothing published in the last week. The tests use
 `unittest` and the system Python, and one of them fails if vetaur imports anything
-outside the standard library.
+outside the standard library. It also checks the commit messages since `origin/main`.
+GitHub runs the same script on pull requests and weekly, in an Arch container.
 
 - **Unit:** decision table, digests, diffs, state rules 1 to 5, schema checks.
 - **Hostile input, no model:** symlinked PKGBUILD and `.claude`, NUL and invalid
