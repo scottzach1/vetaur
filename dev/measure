@@ -31,6 +31,7 @@ from vetaur.reviewer import build_prompt, review
 from vetaur.state import approve
 
 PARALLEL = 6
+FAILED = "not reviewed"
 type Files = dict[str, bytes]
 
 
@@ -210,7 +211,7 @@ def previous(clone: Path, current: Snapshot) -> Snapshot | None:
     return None
 
 
-def run(job: Job) -> tuple[Level, str]:
+def run(job: Job) -> tuple[str, str]:
     config = load_config()
     people = ("maintainer",)
     approved = approve(job.old, Review("", True, ()), (), people).approved if job.old else None
@@ -221,7 +222,7 @@ def run(job: Job) -> tuple[Level, str]:
     try:
         result = review(prompt, config.model, config.effort)
     except NotReviewedError as error:
-        return Level.BLOCK, f"{job.name}: NOT REVIEWED, {error}"
+        return FAILED, f"{job.name}: NOT REVIEWED, {error}"
     model = max([Level.NOTE if result.complete else Level.ASK, *(f.level for f in result.findings)])
     fact = max([Level.NOTE, *(f.level for f in facts)])
     text = f"{job.name}: model {model.name}, facts {fact.name}, {time.monotonic() - started:.0f} s"
@@ -232,7 +233,7 @@ def run(job: Job) -> tuple[Level, str]:
             text += (
                 f"\n    {found.source} {found.level.name} {found.code}: {found.explanation[:300]}"
             )
-    return max(model, fact), text
+    return max(model, fact).name, text
 
 
 def main(args: list[str]) -> int:
@@ -251,12 +252,12 @@ def main(args: list[str]) -> int:
         jobs = [Job(new.pkgbase, old, new) for old, new in pairs if old]
     else:
         jobs = list(attacks(current))
-    counts = dict.fromkeys(Level, 0)
+    counts = dict.fromkeys([*(level.name for level in Level), FAILED], 0)
     with ThreadPoolExecutor(PARALLEL) as pool:
-        for level, text in pool.map(run, jobs):
-            counts[level] += 1
+        for result, text in pool.map(run, jobs):
+            counts[result] += 1
             print(text, flush=True)
-    print(f"\n{args[0]}: " + ", ".join(f"{count} {level.name}" for level, count in counts.items()))
+    print(f"\n{args[0]}: " + ", ".join(f"{count} {name}" for name, count in counts.items()))
     return 0
 
 

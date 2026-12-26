@@ -3,7 +3,7 @@
 Has Claude review an AUR package's build files before anything in the package
 runs, then allows or blocks the build. It hooks into paru.
 
-**Status:** early development. It works, and blocked all 12 planted attacks in a first
+**Status:** early development. It works, and let none of 12 planted attacks pass in a first
 [measurement](docs/DESIGN.md#9-testing), but those are of known kinds.
 
 It needs Python 3.14, Git and [Claude Code](https://claude.com/claude-code), signed

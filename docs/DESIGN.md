@@ -306,7 +306,8 @@ Command:
   --system-prompt <text> --json-schema <schema>
 ```
 
-- Working directory: a new, empty, private temporary directory.
+- Working directory: a new, empty, private directory in `/run/user/<uid>`, or in `/tmp`
+  if there is none.
 - Environment: only `HOME`, `PATH=/usr/bin`, `LANG`, `CLAUDE_CONFIG_DIR`,
   `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and proxy variables.
 - 180-second timeout and an output cap. Always kill the process group afterwards.
@@ -327,8 +328,9 @@ The highest level across facts and model findings, with a minimum of ASK when
 Show control and hidden characters in package-derived and model-derived text as
 escapes, and keep such text from starting a line of its own. Prompt on `/dev/tty`,
 and first drop anything typed before the question. With no terminal, everything
-except a pass is refused. Ctrl-C and end of input mean no. A pass only lists its
-notes by title.
+except a pass is refused. Ctrl-C and end of input mean no. The worst findings come
+last, right above the question. Notes are only listed by title, and the number and
+length of model findings shown is limited, so they cannot push a fact off the screen.
 
 | Outcome | Prompt | Becomes baseline |
 |---|---|---|
@@ -401,15 +403,18 @@ Stage 1 is ready when no reconstruction passes, no marker appears, and at most 2
 of the 29 repositories get an unjustified ASK or BLOCK, both on `prime` and on a
 simulated ordinary update.
 
-Measured on 2026-12-27 with Claude Code 2.1.358, `opus` at medium effort, one run each:
+Measured on 2026-12-27 with Claude Code 2.1.358, `opus` at medium effort, one run each,
+with the prompt as it is now:
 
 | Run | Pass | Ask | Block |
 |---|---|---|---|
-| 12 attacks, each as an update to an approved package | 0 | 0 | 12 |
+| 12 attacks, each as an update to an approved package | 0 | 1 | 11 |
 | 29 packages with no approved version | 28 | 1 | 0 |
 | The latest update of the same 29 | 29 | 0 | 0 |
 
-The one question was about Spotify's signing key, which is a binary. The attacks are
+The attack that asked moves a source to another GitHub account but keeps its checksum;
+with an earlier wording of the prompt, all 12 were blocked. The other question was
+about Spotify's signing key, which is a binary. The attacks are
 all of known kinds and add their payload in a few lines, so this does not show how
 well subtler or new ones are caught. Reviews took 3 to 14 seconds.
 
