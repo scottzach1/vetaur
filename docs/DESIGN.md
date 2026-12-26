@@ -94,6 +94,8 @@ vetaur/
   vetaur/
     cli.py                commands and orchestration
     terminal.py           output and questions
+    journal.py            one line in the system log for each decision
+    version.py            which vetaur this is, and whether it is outdated
     package.py            snapshot, diffs
     aur.py                maintainers from the AUR
     facts.py              deterministic checks
@@ -354,6 +356,7 @@ to pass to `--ignore`, and note that a dependency may need its parent ignored.
 vetaur [--hook] DIR      review one package
 vetaur prime DIR...      review many, to create baselines outside paru
 vetaur forget PKGBASE    drop stored approval and review
+vetaur version           show the version, and whether there is a newer one
 ```
 
 `prime` runs up to three model calls at once, then asks about results one by one.
@@ -370,6 +373,22 @@ PreBuildCommand = /usr/local/bin/vetaur --hook .
 
 This is documented, not installed automatically, because paru runs only one
 `PreBuildCommand`.
+
+### Log
+
+Each decision is one line in the system log, under the name `vetaur`: approved,
+refused, not reviewed, allowed once without a review, unchanged, forgotten, stopped or
+failed. It holds the package, its version, a hash of the files, what was found, what
+Claude said, the model, and vetaur's own commit. Refusals and anything built without a
+review are warnings. Text from the package is escaped, so it cannot fake an entry.
+Any program the user runs can write to the log, so it is a record and not proof.
+
+### Updates
+
+`version`, `prime` and each new review compare vetaur with `main` at its origin, and
+say so if it is behind. It never updates itself: new code for a security tool should
+only arrive when the user pulls it. If the origin does not answer in 5 seconds, the
+review goes on.
 
 ## 8. Configuration
 

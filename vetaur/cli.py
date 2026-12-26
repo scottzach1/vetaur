@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from vetaur import aur, facts, reviewer, state, terminal
+from vetaur import aur, facts, journal, reviewer, state, terminal, version
+from vetaur.journal import INFO, NOTICE, WARNING, record
 from vetaur.model import Finding, Level, NotReviewedError, Review, Snapshot, SnapshotError, decide
 from vetaur.package import PKGBASE, aur_pkgbase, diff, read_snapshot, srcinfo, visible_name
 from vetaur.state import State
@@ -19,7 +20,8 @@ from vetaur.terminal import ask, say
 USAGE = """\
 usage: vetaur [--hook] DIR      review one package
        vetaur prime DIR...      review many, to approve them before an update
-       vetaur forget PKGBASE    drop what is stored about a package"""
+       vetaur forget PKGBASE    drop what is stored about a package
+       vetaur version           show the version, and whether there is a newer one"""
 
 ALLOWED, REFUSED, NOT_REVIEWED, BAD_USAGE = range(4)
 PARALLEL = 3
@@ -53,6 +55,10 @@ class Case:
         return visible_name(self.snapshot.pkgbase)
 
     @property
+    def label(self) -> str:
+        return journal.package(self.snapshot)
+
+    @property
     def approved(self) -> bool:
         approved = self.state.approved
         return approved is not None and approved.snapshot.digest == self.snapshot.digest
@@ -65,12 +71,22 @@ def main(args: list[str]) -> int:
     # Otherwise Python would end at once, and leave Claude running.
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, signal.default_int_handler)
+    where = visible_name(os.environ.get("PKGBASE", "") if "--hook" in args else " ".join(args))
+    where = where[:200] or "a package without a name"
     try:
         match args:
             case ["prime", first, *rest]:
                 return prime([Path(d) for d in (first, *rest)], load_config())
             case ["forget", name]:
-                say("Forgotten." if state.forget(name) else "Nothing was stored.")
+                forgotten = state.forget(name)
+                if forgotten:
+                    record(NOTICE, f"FORGOT what was stored about {visible_name(name)}")
+                say("Forgotten." if forgotten else "Nothing was stored.")
+                return ALLOWED
+            case ["version"]:
+                say(f"vetaur {version.installed()}")
+                if (old := say_if_outdated()) is not True:
+                    say("Up to date." if old is False else "Cannot tell if there is a newer one.")
                 return ALLOWED
             case ["--hook", directory]:
                 return check(Path(directory), load_config(), hook=True)
@@ -80,21 +96,26 @@ def main(args: list[str]) -> int:
                 print(USAGE, file=sys.stderr)
                 return BAD_USAGE
     except ConfigError as error:
+        record(WARNING, f"FAILED on {where}: {visible_name(str(error))}")
         say(f"vetaur: {visible_name(str(error))}")
         return BAD_USAGE
     except NotReviewedError as error:
+        record(WARNING, f"NOT REVIEWED {where}: {error}")
         say(f"vetaur: {error}")
         return NOT_REVIEWED
     except KeyboardInterrupt:
         reviewer.stop()  # In case Claude had only just started.
+        record(NOTICE, f"STOPPED by the user or a signal on {where}")
         say("\nvetaur: stopped, so nothing was approved")
         return REFUSED
     except Exception as error:
-        say(f"vetaur: unexpected {type(error).__name__}: {visible_name(str(error))}")
+        text = f"unexpected {type(error).__name__}: {visible_name(str(error))}"
+        record(WARNING, f"FAILED on {where}: {text}")
+        say(f"vetaur: {text}")
         return NOT_REVIEWED
 
 
-COMMANDS = ("prime", "forget")
+COMMANDS = ("prime", "forget", "version")
 
 
 def load_config() -> Config:
@@ -130,7 +151,9 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
         name = visible_name(name)
         say(f"{name} was NOT reviewed: {error}", "1;31")
         if build_once(name):
+            record(WARNING, f"ALLOWED ONCE WITHOUT REVIEW {name}: {error}")
             return ALLOWED
+        record(WARNING, f"NOT REVIEWED {name}: {error}")
         how_to_skip([name])
         return NOT_REVIEWED
     if not case.snapshot.is_aur:
@@ -139,8 +162,10 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
         if hook:
             say("paru has already run code from this PKGBUILD.", "33")
     if case.approved:
+        record(INFO, f"ALLOWED {case.label}: unchanged since it was approved")
         say(f"vetaur: {case.name} has not changed since you approved it")
         return ALLOWED
+    say_if_outdated()
     while True:
         try:
             say(f"vetaur: asking Claude ({config.model}) about {case.name}...")
@@ -152,22 +177,41 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
             answer = choose(question, case).strip()
             if answer == "b" and build_once(case.name):
                 unchanged(directory, case)
+                record(WARNING, f"ALLOWED ONCE WITHOUT REVIEW {case.label}: {error}")
                 return ALLOWED
             if answer != "r":
+                record(WARNING, f"NOT REVIEWED {case.label}: {error}")
                 how_to_skip(package_names(case.snapshot))
                 return NOT_REVIEWED
     if not judge(case, review):
+        record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
         say(f"{case.name} was refused.")
         how_to_skip(package_names(case.snapshot))
         return REFUSED
     # The files could have changed while Claude or the user was busy.
     unchanged(directory, case)
     remember(case, review)
+    record_approval(case, review, config)
     return ALLOWED
+
+
+def record_approval(case: Case, review: Review, config: Config) -> None:
+    asked = decide(case.facts, review) > Level.NOTE
+    how = "by the user" if asked else "without a question"
+    found = journal.reasons(case.facts, review)
+    model = f"{config.model} {config.effort}"
+    record(NOTICE if asked else INFO, f"APPROVED {case.label} {how}, with {model}: {found}")
+
+
+def say_if_outdated() -> bool | None:
+    if old := version.outdated():
+        say(f"There is a newer vetaur. To get it, run: git -C {version.HERE} pull", "33")
+    return old
 
 
 def prime(directories: list[Path], config: Config) -> int:
     """Review the committed files, which paru will reset to, and approve them."""
+    say_if_outdated()
     cases: list[Case] = []
     absent: list[str] = []
     installed = facts.installed_pkgbases()
@@ -183,7 +227,9 @@ def prime(directories: list[Path], config: Config) -> int:
                 continue
             case = prepare(directory, committed=True)
         except NotReviewedError as error:
-            say(f"{visible_name(str(directory))} was NOT reviewed: {error}", "1;31")
+            name = visible_name(str(directory))
+            record(WARNING, f"NOT REVIEWED {name}: {error}")
+            say(f"{name} was NOT reviewed: {error}", "1;31")
             result = NOT_REVIEWED
             continue
         if case.name in (other.name for other in cases):
@@ -200,12 +246,15 @@ def prime(directories: list[Path], config: Config) -> int:
                 try:
                     review = job.result()
                 except NotReviewedError as error:
+                    record(WARNING, f"NOT REVIEWED {case.label}: {error}")
                     say(f"{case.name} was NOT reviewed: {error}", "1;31")
                     result = NOT_REVIEWED
                     continue
                 if judge(case, review):
                     remember(case, review)
+                    record_approval(case, review, config)
                 else:
+                    record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
                     say(f"{case.name} was not approved")
                     result = max(result, REFUSED)
         except BaseException:

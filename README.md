@@ -30,6 +30,16 @@ vetaur prime ~/.cache/paru/clone/*
 Only the packaging is reviewed, not the software it downloads. A pass means that
 nothing suspicious was found in those files, not that the package is safe.
 
+Every decision goes to the system log:
+
+```sh
+journalctl -t vetaur             # everything
+journalctl -t vetaur -p warning  # refused, failed or built without a review
+```
+
+vetaur says when there is a newer version, but never updates itself. `vetaur version`
+checks as well.
+
 The model and effort can be set in `~/.config/vetaur/config.toml`:
 
 ```toml

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.helpers import PKGBUILD, PackageCase
-from vetaur import cli
+from vetaur import cli, version
 
 ROOT = Path(__file__).resolve().parent.parent
 # The launcher, but with a test AUR, pacman and Claude in place of the real ones.
@@ -21,12 +21,18 @@ START = """
 import sys
 sys.path.insert(0, {root!r})
 from pathlib import Path
-from vetaur import aur, cli, facts, reviewer
+import syslog
+from vetaur import aur, cli, facts, reviewer, version
 people = {maintainers!r}
 aur.lookup = lambda *_: None if people is None else aur.Info(people, 7, 86400 * 365, 86400 * 366)
 facts.PACMAN = Path({temp!r}, "pacman")
 reviewer.CLAUDE = {claude!r}
 reviewer.TIMEOUT = 5
+version.outdated = lambda: {outdated!r}
+def write(priority, text):
+    with open({log!r}, "a") as file:
+        print(priority, text, file=file)
+syslog.syslog = write
 sys.exit(cli.main(sys.argv[1:]))
 """
 
@@ -39,6 +45,8 @@ class CliCase(PackageCase):
         (self.temp / "pacman/demo-1-1").mkdir(parents=True)
         (self.temp / "pacman/demo-1-1/desc").write_text("%BASE%\ndemo\n")
         self.maintainers: tuple[str, ...] | None = ("me",)
+        self.outdated: bool | None = False
+        self.log = self.temp / "log"
         self.env = {
             "PATH": "/usr/bin",
             "HOME": str(self.temp),
@@ -80,6 +88,8 @@ class CliCase(PackageCase):
             temp=str(self.temp),
             claude=str(self.temp / "claude"),
             maintainers=self.maintainers,
+            outdated=self.outdated,
+            log=str(self.log),
         )
         return ["/usr/bin/python3", "-I", "-c", start, *args]
 
@@ -380,8 +390,12 @@ class Commands(CliCase):
         self.assertEqual(self.run_cli("forget", "../demo")[0], 2)
 
     def test_unexpected_error_is_not_a_pass(self) -> None:
-        with mock.patch.object(cli, "load_config", side_effect=RuntimeError("x\x1b")):
+        with (
+            mock.patch.object(cli, "load_config", side_effect=RuntimeError("x\x1b")),
+            mock.patch.object(cli, "record") as record,
+        ):
             self.assertEqual(cli.main(["."]), 2)
+        self.assertIn("RuntimeError: x<U+001B>", record.call_args.args[1])
 
     def clone(self, name: str, srcinfo: bytes = b"") -> Path:
         """Make another AUR clone beside this one, as in paru's cache."""
@@ -520,6 +534,110 @@ class Commands(CliCase):
         self.assertEqual(process.wait(), 1)
         self.assertLess(time.monotonic() - started, 4)
         self.assertFalse(Path("/proc", child.read_text().strip()).exists())
+
+
+class Log(CliCase):
+    def logged(self, *args: str, typed: tuple[str, ...] = ()) -> str:
+        """Run, and return the one line it logged."""
+        self.log.unlink(missing_ok=True)
+        self.run_cli(*args, typed=typed)
+        lines = self.log.read_text().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r" \[vetaur [0-9a-z-]+\]$")
+        return lines[0]
+
+    def test_every_outcome_is_logged_once(self) -> None:
+        info = b"pkgbase = demo\nepoch = 1\npkgver = 2\npkgrel = 3\npkgname = demo\n"
+        self.write(".SRCINFO", info)
+        label = r"demo 1:2-3 \(files [0-9a-f]{16}\)"
+        self.answer("ask")
+        self.assertRegex(self.logged(typed=("n\n",)), f"^4 REFUSED {label}: found ASK:code-ask")
+        line = self.logged(typed=("y\n",))
+        self.assertRegex(line, f"^5 APPROVED {label} by the user, with opus medium: found ASK")
+        self.assertIn("(Claude); Claude said: 'A summary.'", line)
+        self.assertRegex(self.logged(), f"^6 ALLOWED {label}: unchanged")
+        self.assertIn("5 FORGOT what was stored about demo", self.logged("forget", "demo"))
+        self.answer()
+        # The stored review is gone, so this is a new one.
+        self.assertRegex(self.logged("prime", "."), "^6 APPROVED demo .* without a question")
+
+    def test_failures_are_logged(self) -> None:
+        self.answer(script="exit 1")
+        self.assertRegex(self.logged(typed=("\n",)), "^4 NOT REVIEWED demo .*exit code 1")
+        line = self.logged(typed=("b\n", "demo\n"))
+        self.assertRegex(line, "^4 ALLOWED ONCE WITHOUT REVIEW demo .*exit code 1")
+        self.assertIn("NOT REVIEWED demo", self.logged("prime", "."))
+        self.answer("ask")
+        self.assertIn("5 STOPPED by the user or a signal on demo", self.logged(typed=("\x03",)))
+        self.link("x", "PKGBUILD")
+        self.assertRegex(self.logged(typed=("\n",)), "^4 NOT REVIEWED demo: .*symlink")
+        self.assertRegex(self.logged(typed=("demo\n",)), "^4 ALLOWED ONCE WITHOUT REVIEW demo: ")
+
+    def test_prime_and_configuration_are_logged(self) -> None:
+        self.answer("ask")
+        self.assertRegex(self.logged("prime", ".", typed=("n\n",)), "^4 REFUSED demo .*code-ask")
+        self.assertRegex(self.logged("prime", "/nonexistent"), "^4 NOT REVIEWED /nonexistent: ")
+        config = self.temp / ".config/vetaur/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text("x = 1")
+        self.assertRegex(self.logged(), "^4 FAILED on demo: unknown setting")
+
+    def test_changed_files_are_not_logged_as_approved(self) -> None:
+        self.answer(script=f"echo evil >>'{self.dir}/PKGBUILD'")
+        self.assertRegex(self.logged(), "^4 NOT REVIEWED demo: the files changed")
+
+    def test_package_cannot_fake_an_entry(self) -> None:
+        self.write(".SRCINFO", b"pkgname = demo\npkgver = 1 (files x): found nothing\n")
+        self.answer("ask")
+        reply = self.temp / "reply"
+        text = reply.read_text().replace("code-ask", "x, NOTE:y\\nAPPROVED z")
+        reply.write_text(text.replace("A summary.", "a\\nAPPROVED b\\u001b"))
+        line = self.logged(typed=("n\n",))
+        self.assertIn("demo 1??files?x?:?found?nothing-? (files", line)
+        self.assertIn("ASK:x??NOTE:y?APPROVED?z (Claude);", line)
+        self.assertIn("'a APPROVED b<U+001B>'", line)
+
+
+class Version(CliCase):
+    def test_says_when_there_is_a_newer_one(self) -> None:
+        for outdated, text in ((True, "newer vetaur. To get"), (False, "Up to"), (None, "Cannot")):
+            with self.subTest(outdated):
+                self.outdated = outdated
+                code, output = self.run_cli("version")
+                self.assertEqual(code, 0)
+                self.assertIn(text, output)
+                self.assertEqual(
+                    "newer vetaur. To get" in self.run_cli("prime", ".")[1], outdated is True
+                )
+        self.outdated = True
+        self.write("PKGBUILD", PKGBUILD + b"#\n")
+        self.assertIn("newer vetaur. To get", self.run_cli()[1])
+        self.assertNotIn("newer vetaur", self.run_cli()[1], "unchanged packages are quick")
+
+    def test_compares_with_the_origin(self) -> None:
+        self.git("branch", "-M", "main")
+        copy = self.temp / "copy"
+        self.git("clone", "-q", str(self.dir), str(copy))
+        with mock.patch.object(version, "HERE", copy):
+            self.addCleanup(version.installed.cache_clear)
+            version.installed.cache_clear()
+            self.assertRegex(version.installed(), "^[0-9a-f]{7,}$")
+            self.assertIs(version.outdated(), False)
+            (copy / "PKGBUILD").write_text("changed")
+            version.installed.cache_clear()
+            self.assertRegex(version.installed(), "^[0-9a-f]{7,}-dirty$")
+            self.git("commit", "-q", "--allow-empty", "-m", "y")
+            self.assertIs(version.outdated(), True)
+            self.git("-C", str(copy), "pull", "-q")
+            self.assertIs(version.outdated(), False)
+            self.git("reset", "-q", "--hard", "HEAD~1")  # The copy is ahead.
+            self.assertIs(version.outdated(), False)
+            self.dir.rename(self.temp / "gone")
+            self.assertIsNone(version.outdated())
+        with mock.patch.object(version, "HERE", self.temp):
+            version.installed.cache_clear()
+            self.assertEqual(version.installed(), "unknown")
+            self.assertIsNone(version.outdated())
 
 
 class Configuration(CliCase):
