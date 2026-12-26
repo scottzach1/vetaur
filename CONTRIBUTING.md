@@ -12,7 +12,8 @@ Every commit has a body with three parts:
 2. **`Testing:`** how it was verified: the commands run, what they showed, and
    what was not tested. Only list checks that were really done.
 3. **The issue**, as `Refs #12`, or `Closes #12` when the commit finishes it.
-   Separate several with commas, as in `Refs #12, #13`.
+   Separate several with commas, as in `Refs #12, #13`, but give each `Closes`
+   its own line. GitHub closes only the first issue in a list.
 
 ```
 fix(snapshot): refuse symlinked tracked files
