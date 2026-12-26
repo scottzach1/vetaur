@@ -64,7 +64,8 @@ git config core.hooksPath dev/hooks
 ## Changes
 
 1. Branch from `main` as `type/short-name`, for example `feat/snapshot`.
-2. Commit in small steps that each build and pass the tests.
+2. Commit in small steps that each pass `dev/check`. It needs
+   [uv](https://docs.astral.sh/uv/), which fetches the linter and type checker.
 3. Review the full diff locally with Gemini Neon, and deal with its findings.
 4. Open a pull request that links its issue. Its title follows the same format.
 5. Once approved, rebase onto `main`, push the branch again, then fast-forward
