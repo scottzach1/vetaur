@@ -27,6 +27,7 @@ case $subject in *.) fail "drop the full stop" ;; esac
 [ "${#subject}" -le 72 ] || fail "subject is longer than 72 characters"
 [ -z "$(printf '%s\n' "$message" | sed -n 2p)" ] || fail "leave a blank line after the subject"
 has '^Testing: [^[:space:]]' || fail "add a 'Testing:' section saying how this was verified"
+has '^(Refs|Closes) #[0-9]+(, #[0-9]+)*$' || fail "add the issue, as 'Refs #N' or 'Closes #N'"
 case ${subject%%: *} in
 	*!) has '^BREAKING CHANGE: [^[:space:]]' || fail "explain the break in a 'BREAKING CHANGE:' footer" ;;
 esac
