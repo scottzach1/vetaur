@@ -3,6 +3,7 @@
 import difflib
 import hashlib
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -44,7 +45,8 @@ GIT_ENV = {
 # `visible` already escapes.
 BLANK = {
     *(0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0),
-    *(*range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)),
+    *(*range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0000, 0xE1000)),
+    *(0x2065, *range(0xFFF0, 0xFFF9)),  # Not assigned, but defined to be invisible.
 }
 ESCAPED = {"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs"}
 
@@ -81,7 +83,7 @@ def digest(entries: Iterable[Entry]) -> str:
 def critical_paths(entries: Iterable[Entry]) -> frozenset[str]:
     """Paths that run, or describe what runs. These are never treated as binary."""
     entries = tuple(entries)
-    named = {value for key, value in srcinfo(entries) if key == "install"}
+    named = install_names(entries)
     return frozenset(
         e.path
         for e in entries
@@ -89,6 +91,12 @@ def critical_paths(entries: Iterable[Entry]) -> frozenset[str]:
         or e.path in named
         or e.path.endswith((".install", ".hook"))
     )
+
+
+def install_names(entries: Iterable[Entry]) -> frozenset[str]:
+    """Return the files that .SRCINFO names as install scripts, spelled as Git does."""
+    named = [value for key, value in srcinfo(entries) if key == "install"]
+    return frozenset(posixpath.normpath(value) for value in named if value)
 
 
 def srcinfo(entries: Iterable[Entry]) -> list[tuple[str, str]]:

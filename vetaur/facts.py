@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 from vetaur.model import Entry, Finding, Level, Snapshot
 from vetaur.package import (
@@ -12,6 +13,7 @@ from vetaur.package import (
     TOO_SLOW,
     critical_paths,
     describe,
+    install_names,
     is_binary,
     srcinfo,
     visible_name,
@@ -20,7 +22,8 @@ from vetaur.state import Approval
 
 PACMAN = Path("/var/lib/pacman/local")
 AGENT_FILES = {".claude", "CLAUDE.md", "AGENTS.md", ".mcp.json", ".envrc", ".vscode"}
-MAX_EVIDENCE = 200
+MAX_SHOWN = 10
+MAX_LINE = 300
 
 # Shared hosts, and which part of the path names the owner.
 FORGES = {
@@ -35,10 +38,13 @@ FORGES = {
     "bitbucket.org": 0,
     "git.sr.ht": 0,
 }
+NOT_OWNERS = {"api", "raw"}
 URL = re.compile(r"([a-z][a-z0-9+]*)://([A-Za-z0-9.-]+)(?::\d+)?(?:/([^?#]*))?(?:[?#].*)?")
 OWNER = re.compile(r"~?[A-Za-z0-9_][A-Za-z0-9._-]*")
 VCS = re.compile(r"(?:git|svn|hg|bzr|fossil)(?:\+|://)")
-SECURE = {"https", "ssh", "sftp"}
+SECURE = {"https", "ssh"}
+SIGNATURES = (".sig", ".sign", ".asc")
+SUMS = ("ck", "md5", "sha1", "sha224", "sha256", "sha384", "sha512", "b2")
 
 # A fact before it is compared with the baseline: code, path and evidence.
 type Key = tuple[str, str | None, str]
@@ -46,6 +52,7 @@ type Key = tuple[str, str | None, str]
 RULES: dict[str, tuple[Level, str]] = {
     "nul-byte": (Level.BLOCK, "Bash drops NUL bytes, so what runs is not what is shown."),
     "hidden-text": (Level.BLOCK, "Invisible characters can make code read differently."),
+    "hidden-text-elsewhere": (Level.NOTE, "Invisible characters, in a file that does not run."),
     "agent-config": (Level.BLOCK, "Coding agents and editors can run this by themselves."),
     "maintainer-changed": (Level.ASK, "Someone else can now change this package."),
     "maintainer-unknown": (Level.ASK, "The maintainers could not be compared."),
@@ -82,7 +89,7 @@ def find_facts(
             keys += _added(check, old, snapshot)
     for check in (_agent_files, _binaries, _skipped, _odd_lines):
         keys += _added(check, old, snapshot)
-    return tuple(_merge(keys, critical_paths(snapshot.entries)))
+    return tuple(_merge(keys))
 
 
 def installed_pkgbases() -> frozenset[str]:
@@ -101,21 +108,29 @@ def _added(
     return [key for key in dict.fromkeys(check(new)) if key not in known]
 
 
-def _merge(keys: list[Key], critical: frozenset[str]) -> Iterator[Finding]:
+def _merge(keys: list[Key]) -> Iterator[Finding]:
     """Make one finding for each code and file, however often it occurs."""
     grouped: dict[tuple[str, str | None], list[str]] = {}
     for code, path, evidence in keys:
         grouped.setdefault((code, path), []).append(evidence)
     for (code, path), items in grouped.items():
         level, explanation = RULES[code]
-        if code == "hidden-text" and path not in critical:
-            level = Level.NOTE
-        evidence = visible_name(items[0])
-        if len(evidence) > MAX_EVIDENCE:
-            evidence = evidence[:MAX_EVIDENCE] + "..."
-        if len(items) > 1:
-            evidence += f" (and {len(items) - 1} more)"
-        yield Finding("fact", level, code, path, evidence, explanation)
+        lines = [_shorten(item) for item in items[:MAX_SHOWN]]
+        if len(items) > MAX_SHOWN:
+            lines.append(f"and {len(items) - MAX_SHOWN} more")
+        name = path and visible_name(path)
+        yield Finding("fact", level, code, name, "\n".join(lines), explanation)
+
+
+def _shorten(text: str) -> str:
+    """Cut a long line down to the part around its first odd character."""
+    if len(text) <= MAX_LINE:
+        return visible_name(text)
+    odd = (i for i, c in enumerate(text) if c == "\0" or _is_invisible(c) or _is_invalid(c))
+    start = max(0, next(odd, 0) - MAX_LINE // 2)
+    end = start + MAX_LINE
+    before, after = "..." if start else "", "..." if end < len(text) else ""
+    return f"{before}{visible_name(text[start:end])}{after}"
 
 
 def _history(
@@ -135,21 +150,33 @@ def _history(
 def _odd_lines(snapshot: Snapshot) -> Iterator[Key]:
     critical = critical_paths(snapshot.entries)
     for entry in snapshot.entries:
+        if any(_is_invisible(c) or unicodedata.category(c) == "Cc" for c in entry.path):
+            yield "hidden-text", entry.path, "the file name"
+        if any(map(_is_invalid, entry.path)):
+            yield "invalid-utf8", entry.path, "the file name"
         if is_binary(entry, critical):
             continue
         for line in entry.data.decode("utf-8", "surrogateescape").split("\n"):
             if entry.path in critical:
                 if "\0" in line:
                     yield "nul-byte", entry.path, line
-                if any("\udc80" <= c <= "\udcff" for c in line):
+                if any(map(_is_invalid, line)):
                     yield "invalid-utf8", entry.path, line
-            if not line.isascii() and any(_is_invisible(c) for c in line):
-                yield "hidden-text", entry.path, line
+            if not line.isascii() and any(map(_is_invisible, line)):
+                # Two codes, so that a file which starts to run is not already known.
+                known = entry.path in critical
+                yield "hidden-text" if known else "hidden-text-elsewhere", entry.path, line
 
 
 def _is_invisible(char: str) -> bool:
     # U+FE0F only makes an emoji colourful.
-    return char != "\ufe0f" and (unicodedata.category(char) == "Cf" or ord(char) in BLANK)
+    if char in " \ufe0f":
+        return False
+    return unicodedata.category(char) in {"Cf", "Zs", "Zl", "Zp"} or ord(char) in BLANK
+
+
+def _is_invalid(char: str) -> bool:
+    return "\udc80" <= char <= "\udcff"
 
 
 def _agent_files(snapshot: Snapshot) -> Iterator[Key]:
@@ -166,39 +193,55 @@ def _binaries(snapshot: Snapshot) -> Iterator[Key]:
 
 
 def _install_scripts(snapshot: Snapshot) -> Iterator[Key]:
-    for path in sorted(critical_paths(snapshot.entries) - {"PKGBUILD", ".SRCINFO"}):
-        yield "install-script-added", path, ""
+    # A named script may be the PKGBUILD, or a file that Git does not track.
+    named = install_names(snapshot.entries)
+    others = critical_paths(snapshot.entries) - {"PKGBUILD", ".SRCINFO"}
+    tracked = {entry.path for entry in snapshot.entries}
+    for path in sorted(named | others):
+        yield "install-script-added", path, "" if path in tracked else "Git does not track it"
 
 
 def _origins(snapshot: Snapshot) -> Iterator[Key]:
-    for source, _ in _sources(snapshot.entries):
-        yield "source-origin-added", ".SRCINFO", _origin(source)
+    for source in _sources(snapshot.entries):
+        yield "source-origin-added", ".SRCINFO", _origin(source.url)
 
 
 def _skipped(snapshot: Snapshot) -> Iterator[Key]:
-    for source, checked in _sources(snapshot.entries):
-        signature = source.endswith((".sig", ".asc", ".sign"))
-        if not (checked or signature or VCS.match(source)):
-            yield "checksum-skipped", ".SRCINFO", _origin(source)
+    for source in _sources(snapshot.entries):
+        if not (source.checked or source.name.endswith(SIGNATURES) or VCS.match(source.url)):
+            # Without the version, or every update would repeat it.
+            name = re.sub(r"[0-9a-f]{7,}|\d+", "*", source.name)
+            yield "checksum-skipped", ".SRCINFO", f"{name} from {_origin(source.url)}"
 
 
-def _sources(entries: tuple[Entry, ...]) -> Iterator[tuple[str, bool]]:
-    """Return each download in .SRCINFO, and whether it has a checksum."""
+class _Source(NamedTuple):
+    name: str
+    url: str
+    checked: bool
+
+
+def _sources(entries: tuple[Entry, ...]) -> Iterator[_Source]:
+    """Return each download in .SRCINFO, read the way makepkg does."""
     arrays: dict[str, list[str]] = {}
     for key, value in srcinfo(entries):
         arrays.setdefault(key, []).append(value)
     for key, values in arrays.items():
-        name, _, arch = key.partition("_")
-        if name != "source":
+        kind, underscore, arch = key.partition("_")
+        if kind != "source":
             continue
-        suffix = f"sums_{arch}" if arch else "sums"
-        sums = [v for k, v in arrays.items() if k.endswith(suffix)]
+        sums = [arrays.get(f"{name}sums{underscore}{arch}", []) for name in SUMS]
         for index, value in enumerate(values):
-            # The same test as makepkg's get_protocol(). Its file name goes first.
-            if "://" in value or "lp:" in value:
-                url = value.partition("::")[2]
-                source = url if "://" in url else value
-                yield source, any(s[index : index + 1] not in ([], ["SKIP"]) for s in sums)
+            # The same tests as get_protocol() and get_filename() in makepkg.
+            if "://" not in value and "lp:" not in value:
+                continue
+            name, renamed, url = value.partition("::")
+            if not renamed:
+                name, url = value.rpartition("/")[2], value
+            elif "://" not in url and "lp:" not in url:
+                url = value
+            if url.partition("://")[0].partition("+")[0] != "local":
+                checked = any(s[index : index + 1] not in ([], ["SKIP"]) for s in sums)
+                yield _Source(name, url, checked)
 
 
 def _origin(source: str) -> str:
@@ -216,6 +259,8 @@ def _origin(source: str) -> str:
         parts = path.split("/")
         owner = parts[FORGES[host]] if len(parts) > FORGES[host] else ""
         if ".." in parts or "." in parts or "%" in path or not OWNER.fullmatch(owner):
+            return source
+        if owner in NOT_OWNERS:
             return source
         origin = f"{host}/{owner.lower()}"
     return origin if scheme in SECURE else f"{scheme}://{origin}"

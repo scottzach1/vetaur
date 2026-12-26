@@ -170,7 +170,8 @@ exception is treated the same way, never as a pass.
 A file is binary only if more than 10% of its bytes are NUL or invalid UTF-8.
 Everything else is sent in full, with odd bytes shown as escapes, so a stray byte
 cannot hide a helper script. **Critical files** are never binary: `PKGBUILD`,
-`.SRCINFO`, `*.install`, `*.hook`, and any file `.SRCINFO` names as `install`.
+`.SRCINFO`, `*.install`, `*.hook`, and any file `.SRCINFO` names as `install`, however
+the path is written.
 Binaries are described to the model by name, size, hash and executable bit, and
 it must flag any that the packaging runs.
 
@@ -225,23 +226,25 @@ A fact fires only if the approved **files** do not already give the same code, p
 and evidence. Comparing with the approved facts instead would skip an accepted
 oddity once, forget it, and ask again at the update after. Evidence is the offending
 line, name or file hash, so an accepted oddity does not ask again at every version
-bump. Several hits of one code in one file make one finding. Facts about additions
+bump. Several hits of one code in one file make one finding, which shows the first
+ten. Facts about additions
 need a baseline to compare with.
 
 | Code | Level | Trigger |
 |---|---|---|
 | `nul-byte` | BLOCK | NUL in a critical file |
-| `hidden-text` | BLOCK | Bidi, zero-width or blank characters in a critical file. Elsewhere: NOTE |
+| `hidden-text` | BLOCK | Bidi, zero-width or blank characters in a critical file or any file name |
+| `hidden-text-elsewhere` | NOTE | The same in another file |
 | `agent-config` | BLOCK | New or changed. Exact names: `.claude`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.vscode` |
 | `maintainer-changed` | ASK | Maintainers or co-maintainers differ from the approved set |
 | `maintainer-unknown` | ASK | Unknown now, or at the last approval |
 | `first-install` | ASK | No baseline, and no installed package has this pkgbase |
 | `source-origin-added` | ASK | New source origin in `.SRCINFO` |
-| `install-script-added` | ASK | New install script or `*.hook` |
+| `install-script-added` | ASK | New `*.hook`, `*.install`, or file that `.SRCINFO` names as `install` |
 | `binary-changed` | ASK | New or changed binary, with or without a baseline |
 | `diff-too-slow` | ASK | The diff ran out of line comparisons |
-| `invalid-utf8` | ASK | Invalid bytes in a critical file |
-| `checksum-skipped` | NOTE | A download newly has no checksum, except VCS sources and signatures |
+| `invalid-utf8` | ASK | Invalid bytes in a critical file or any file name |
+| `checksum-skipped` | NOTE | New download without a checksum, except VCS sources and signatures. With or without a baseline |
 
 A source origin is the host, plus the owner on shared forges such as GitHub,
 GitLab and Codeberg. Host alone would miss a switch from `github.com/real` to

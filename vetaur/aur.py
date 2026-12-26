@@ -46,7 +46,8 @@ def _parse(data: bytes, pkgbase: str) -> tuple[str, ...] | None:
         # Null for an orphan. Missing would be an error, which 0 becomes below.
         maintainer = result.get("Maintainer", 0)
         people = [] if maintainer is None else [maintainer]
-        people += as_list(result.get("CoMaintainers") or [])
+        if (others := result.get("CoMaintainers")) is not None:
+            people += as_list(others)
         names = {as_str(name) for name in people}
         if not all(USERNAME.fullmatch(name) for name in names):
             raise ValueError("unexpected username")

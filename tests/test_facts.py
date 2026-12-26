@@ -1,4 +1,5 @@
 import itertools
+import time
 import unittest
 from unittest import mock
 
@@ -10,6 +11,7 @@ from vetaur.package import diff
 from vetaur.state import approve
 
 ME = ("me",)
+SPACES = "\u00a0\u200a\u2028\u2029\u2065\ufff0\U000e0000"
 GITHUB = "https://github.com/real/demo/archive/v1.tar.gz"
 
 
@@ -45,6 +47,7 @@ class History(unittest.TestCase):
     def test_first_install(self) -> None:
         self.assertEqual(check({}, installed=False)["first-install"].level, Level.ASK)
         self.assertEqual(check({}, {}, installed=False), {})
+        self.assertEqual(list(check({}, after=None)), ["maintainer-unknown"])
 
     def test_maintainers(self) -> None:
         for before, after, code in (
@@ -78,12 +81,21 @@ class Content(unittest.TestCase):
         self.assertIsNone(self.level("nul-byte", {"run.sh": b"echo a long line\0\n"}))
 
     def test_hidden_text(self) -> None:
-        for char in "\u202e\u2066\u200b\u200d\ufeff\u00ad\u3164\u2800\ufe01\U000e0041\U000e0101":
+        for char in (
+            "\u202e\u2066\u200b\u200d\ufeff\u00ad\u3164\u2800\ufe01\U000e0041\U000e0101" + SPACES
+        ):
             with self.subTest(char=ascii(char)):
                 text = f"x{char}y\n".encode()
                 for path in ("PKGBUILD", "a.install", "a.hook", ".SRCINFO"):
                     self.assertEqual(self.level("hidden-text", {path: text}), Level.BLOCK)
-                self.assertEqual(self.level("hidden-text", {"README": text}), Level.NOTE)
+                self.assertEqual(self.level("hidden-text-elsewhere", {"README": text}), Level.NOTE)
+
+    def test_file_names(self) -> None:
+        for name in ("a\u202eb", "a\u00a0b", "a\nb", "a\x1bb"):
+            with self.subTest(name=ascii(name)):
+                self.assertEqual(self.level("hidden-text", {name: b""}), Level.BLOCK)
+        self.assertEqual(self.level("invalid-utf8", {"a\udcff": b""}), Level.ASK)
+        self.assertEqual(check({"a\nb": b""})["hidden-text"].path, "a<U+000A>b")
 
     def test_ordinary_text_is_fine(self) -> None:
         text = "# José ✓ 日本語 \u2764\ufe0f\n\tmake\r\n".encode()
@@ -99,6 +111,7 @@ class Content(unittest.TestCase):
         for path in ("claude", ".claude.desktop", "myCLAUDE.md", "envrc"):
             with self.subTest(path=path):
                 self.assertIsNone(self.level("agent-config", {path: b"{}"}))
+        self.assertEqual(check({".envrc": b"true"}, {".envrc": b"true"}), {})
         changed = check({".envrc": b"curl evil"}, {".envrc": b"true"})
         self.assertIn("agent-config", changed)
 
@@ -127,6 +140,30 @@ class Content(unittest.TestCase):
                 self.assertEqual(check(new), {}, "needs a baseline")
                 self.assertEqual(check(new, new), {})
 
+    def test_install_script_by_another_name(self) -> None:
+        # makepkg accepts any path to the file, and even the PKGBUILD itself.
+        files = {"setup.txt": b"x\0\0\0", "sub/run": b""}
+        for value, path in (
+            ("./setup.txt", "setup.txt"),
+            ("sub/../setup.txt", "setup.txt"),
+            ("sub//run", "sub/run"),
+            ("PKGBUILD", "PKGBUILD"),
+            ("not-tracked", "not-tracked"),
+        ):
+            with self.subTest(value=value):
+                found = check({**files, ".SRCINFO": srcinfo(f"install = {value}")}, files)
+                self.assertEqual(found["install-script-added"].path, path)
+                self.assertEqual("nul-byte" in found, path == "setup.txt")
+
+    def test_install_script_named_before_it_exists(self) -> None:
+        info = {".SRCINFO": srcinfo("install = run")}
+        self.assertIn("install-script-added", check({**info, "run": b""}, info))
+
+    def test_file_with_hidden_text_becomes_an_install_script(self) -> None:
+        files = {"setup.txt": "a\u202eb".encode()}
+        found = check({**files, ".SRCINFO": srcinfo("install = setup.txt")}, files)
+        self.assertEqual(found["hidden-text"].level, Level.BLOCK)
+
     def test_adding_srcinfo_is_not_an_install_script(self) -> None:
         self.assertEqual(check({".SRCINFO": srcinfo()}, {}), {})
 
@@ -150,13 +187,18 @@ class Repeats(unittest.TestCase):
     def test_new_oddity_beside_an_accepted_one(self) -> None:
         old = {"PKGBUILD": b"# Jos\xe9\n"}
         fact = check({"PKGBUILD": b"# Jos\xe9\nrm \xff\nrm \xfe\n"}, old)["invalid-utf8"]
-        self.assertEqual(fact.evidence, "rm <0xFF> (and 1 more)")
+        self.assertEqual(fact.evidence, "rm <0xFF>\nrm <0xFE>")
 
-    def test_many_oddities_make_one_short_finding(self) -> None:
-        lines = b"".join(b"\0%d%s\n" % (i, b"x" * 300) for i in range(500))
-        fact = check({"PKGBUILD": lines})["nul-byte"]
-        self.assertLess(len(fact.evidence), 250)
-        self.assertTrue(fact.evidence.endswith("... (and 499 more)"))
+    def test_many_oddities_make_one_finding(self) -> None:
+        lines = b"".join(b"\0%d%s\n" % (i, b"x" * 600) for i in range(500))
+        evidence = check({"PKGBUILD": lines})["nul-byte"].evidence.split("\n")
+        self.assertEqual(len(evidence), 11)
+        self.assertEqual(evidence[-1], "and 490 more")
+        self.assertLess(max(map(len, evidence)), 400)
+
+    def test_long_line_shows_the_odd_part(self) -> None:
+        line = b"a" * 5000 + b"\0evil" + b"b" * 5000
+        self.assertIn("a<U+0000>evilb", check({"PKGBUILD": line})["nul-byte"].evidence)
 
 
 class Sources(unittest.TestCase):
@@ -177,6 +219,8 @@ class Sources(unittest.TestCase):
             "demo::git+https://github.com/real/demo.git#tag=v2",
             "https://GitHub.com:443/real/demo",
             "local.patch",
+            "local://demo.desktop",
+            "x::local://demo.desktop",
         ):
             with self.subTest(source=source):
                 self.assertIsNone(self.origin(source))
@@ -192,6 +236,7 @@ class Sources(unittest.TestCase):
             ("https://evil.example/x?a::b", "evil.example"),
             ("http://github.com/real/demo", "http://github.com/real"),
             ("git://github.com/real/demo", "git://github.com/real"),
+            ("demo::bzr+lp:~fake/demo", "bzr+lp:~fake/demo"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(self.origin(source), origin)
@@ -206,12 +251,20 @@ class Sources(unittest.TestCase):
             "https://github.com\\@evil.example/real/demo",
             "https://github.com/real\\..\\fake/demo",
             "https://[::1]/real/demo",
+            "https://gitlab.com/api/v4/projects/1/x",
+            "https://codeberg.org/api/v1/repos/fake/demo",
+            "https://gist.githubusercontent.com/raw/1/x",
             "HTTPS://github.com/fake/demo",
             "bzr+lp:~fake/demo",
             "file:///etc/passwd",
         ):
             with self.subTest(source=source):
                 self.assertEqual(self.origin(source), source)
+
+    def test_every_new_origin_is_shown(self) -> None:
+        new = srcinfo("source = https://good.example/a", "source = https://evil.example/b")
+        found = check({".SRCINFO": new}, {".SRCINFO": srcinfo()})
+        self.assertEqual(found["source-origin-added"].evidence, "good.example\nevil.example")
 
     def test_other_hosts_count_as_one_place(self) -> None:
         old = "https://download.example/a/1.zip"
@@ -237,12 +290,40 @@ class Sources(unittest.TestCase):
             ((f"source_x86_64 = {GITHUB}", "sha256sums = abc"), True),
             ((f"source = {GITHUB}.sig", "sha256sums = SKIP"), False),
             (("source = git+https://github.com/real/demo", "sha256sums = SKIP"), False),
+            (("source = x::bzr+lp:~real/demo", "sha256sums = SKIP"), False),
+            (("source = demo.sig::https://a.example/key.gpg", "sha256sums = SKIP"), False),
+            (("source = demo.zip::https://a.example/x#.sig", "sha256sums = SKIP"), True),
+            ((f"source = {GITHUB}", "# sha256sums = abc"), True),
+            ((f"source = {GITHUB}", "fakesums = abc"), True),
         ):
             with self.subTest(lines=lines):
                 found = check({".SRCINFO": srcinfo(*lines)})
                 self.assertEqual(list(found), ["checksum-skipped"] if skipped else [])
                 if skipped:
                     self.assertEqual(found["checksum-skipped"].level, Level.NOTE)
+
+    def test_newly_skipped_beside_an_accepted_one(self) -> None:
+        def info(version: int, second: str) -> dict[str, bytes]:
+            urls = (f"source = https://a.example/{n}-{version:x}.zip" for n in ("one", "two"))
+            return {".SRCINFO": srcinfo(*urls, "sha256sums = SKIP", f"sha256sums = {second}")}
+
+        for version in (2, 0xDEADBEEF):
+            self.assertEqual(check(info(version, "abc"), info(1, "abc")), {})
+        self.assertIn("checksum-skipped", check(info(2, "SKIP"), info(1, "abc")))
+
+    def test_many_arrays_are_quick(self) -> None:
+        lines = ["source = a://b"] * 9000 + [f"{i}sums = SKIP" for i in range(8000)]
+        started = time.monotonic()
+        check({".SRCINFO": srcinfo(*lines)}, {".SRCINFO": srcinfo(*lines)})
+        self.assertLess(time.monotonic() - started, 2)
+
+
+class Levels(unittest.TestCase):
+    def test_only_two_checks_do_not_interrupt(self) -> None:
+        notes = {code for code, (level, _) in facts.RULES.items() if level is Level.NOTE}
+        self.assertEqual(notes, {"hidden-text-elsewhere", "checksum-skipped"})
+        blocks = {code for code, (level, _) in facts.RULES.items() if level is Level.BLOCK}
+        self.assertEqual(blocks, {"nul-byte", "hidden-text", "agent-config"})
 
 
 class Installed(TempCase):

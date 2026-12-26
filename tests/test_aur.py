@@ -70,6 +70,9 @@ class Maintainers(unittest.TestCase):
         self.ask(reply(), *(f"demo{number}" for number in range(5000)))
         self.assertEqual(self.asked.count("arg"), aur.MAX_NAMES)
 
+    def test_null_co_maintainers(self) -> None:
+        self.assertEqual(self.ask(reply({**ORPHAN, "CoMaintainers": None})), ())
+
     def test_anything_unexpected_is_unknown(self) -> None:
         for body in (
             b"",
@@ -83,6 +86,8 @@ class Maintainers(unittest.TestCase):
             reply({**ORPHAN, "Maintainer": 1}),
             reply({**ORPHAN, "Maintainer": "a\x1b[2K"}),
             reply({**SHARED, "CoMaintainers": "adam"}),
+            reply({**SHARED, "CoMaintainers": ""}),
+            reply({**SHARED, "CoMaintainers": 0}),
             reply(SHARED) + b" " * aur.MAX_REPLY,
         ):
             with self.subTest(body=body[:60]):
