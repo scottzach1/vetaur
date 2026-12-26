@@ -19,6 +19,7 @@ exclude-newer = "1 week"
 
 [tool.ruff]
 line-length = 100
+extend-include = ["bin/vetaur", "dev/measure"]
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
@@ -30,6 +31,6 @@ ignore = ["S603"]
 "tests/*" = ["S101", "S606"]
 
 [tool.mypy]
-files = ["vetaur", "tests"]
+files = ["vetaur", "tests", "dev/measure"]
 strict = true
 warn_unreachable = true

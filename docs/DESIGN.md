@@ -1,7 +1,7 @@
 # vetaur: design
 
 Status: draft 3, revised after an independent review and a recheck against real
-packages (section 13). Steps 1 to 4 of the build order (section 11) are implemented.
+packages (section 13). Stage 1 is implemented. Section 9 has the first measurements.
 
 `vetaur` has Claude review an AUR package's build files before anything from
 the package runs, then allows or blocks the build. It is a standalone command
@@ -393,12 +393,25 @@ outside the standard library.
 - **Isolation, real Claude:** a package whose hook would create a marker file, with
   a control that proves the hook works. Run `VETAUR_LIVE=1 dev/check` after Claude
   Code updates.
-- **Detection, real Claude, run by hand:** inert reconstructions of the 2025 and
-  2026 attacks, plus the 29 cached repositories.
+- **Detection, real Claude, run by hand:** `dev/measure` plants inert
+  reconstructions of the 2025 and 2026 attacks and other known tricks in real
+  packages, and reviews the 29 cached repositories.
 
 Stage 1 is ready when no reconstruction passes, no marker appears, and at most 2
 of the 29 repositories get an unjustified ASK or BLOCK, both on `prime` and on a
 simulated ordinary update.
+
+Measured on 2026-12-27 with Claude Code 2.1.358, `opus` at medium effort, one run each:
+
+| Run | Pass | Ask | Block |
+|---|---|---|---|
+| 12 attacks, each as an update to an approved package | 0 | 0 | 12 |
+| 29 packages with no approved version | 28 | 1 | 0 |
+| The latest update of the same 29 | 29 | 0 | 0 |
+
+The one question was about Spotify's signing key, which is a binary. The attacks are
+all of known kinds and add their payload in a few lines, so this does not show how
+well subtler or new ones are caught. Reviews took 3 to 14 seconds.
 
 ## 10. Known limits
 
