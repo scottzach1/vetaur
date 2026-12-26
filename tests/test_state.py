@@ -68,6 +68,7 @@ class Store(TempCase):
             "other version": good.replace('"version": 1', '"version": 2'),
             "changed content": good.replace("MQ==", "Mg=="),
             "bad base64": good.replace("MQ==", "M"),
+            "odd base64": good.replace("MQ==", "M!Q=="),
             "bad level": good.replace('"ASK"', '"FINE"'),
             "bad source": good.replace('"model"', '"user"'),
             "missing key": json.dumps({"version": 1, "approved": None}),
@@ -92,9 +93,16 @@ class Store(TempCase):
                 state.load(name)
 
     def test_only_stores_the_aur_package_itself(self) -> None:
-        for package in (snapshot({}, "other"), snapshot({}, is_aur=False)):
-            with self.subTest(package=package), self.assertRaises(StateError):
-                state.save("demo", state.approve(package, REVIEW, (), None))
+        other = state.approve(snapshot({}, "other"), REVIEW, (), None)
+        with self.assertRaises(StateError):
+            state.save("demo", other)
+
+    def test_nothing_is_stored_for_other_packages(self) -> None:
+        package = snapshot({}, is_aur=False)
+        with self.assertRaises(StateError):
+            state.approve(package, REVIEW, (), None)
+        with self.assertRaises(StateError):
+            State().with_review(package, "p", REVIEW)
 
     def test_ignores_relative_state_directory(self) -> None:
         # The working directory is the hostile package.

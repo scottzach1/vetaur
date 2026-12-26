@@ -15,18 +15,18 @@ from vetaur.model import Entry, Snapshot, SnapshotError
 MAX_TEXT = 256 * 1024
 MAX_BINARY = 2 * 1024 * 1024
 MAX_FILES = 1000
-# Lines in one file times lines in the other. Beyond it, a file built to be slow
-# could keep difflib busy for minutes.
-MAX_DIFF = 4000 * 4000
+# Line comparisons allowed for one package. A file built to be slow could keep
+# difflib busy for minutes.
+MAX_WORK = 10_000_000
 
 AUR = "https://aur.archlinux.org/"
+ESCAPE = re.compile(r"<(?=U\+|0x)")
 ORIGIN = "remote.origin.url"
 PKGBASE = re.compile(r"[a-z0-9][a-z0-9.+_-]*")
-INSTALL = re.compile(rb"^\s*install\s*=\s*(.*?)\s*$", re.MULTILINE)
 MODES = {"100644": False, "100755": True}
 
 # Nothing from the user's own Git setup, and nothing that could start a program.
-GIT = ("/usr/bin/git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+GIT = ("/usr/bin/git", "--no-pager", "-c", "core.fsmonitor=false")
 GIT_ENV = {
     "PATH": "/usr/bin",
     "LC_ALL": "C",
@@ -80,10 +80,11 @@ def critical_paths(entries: Iterable[Entry]) -> frozenset[str]:
     """Paths that run, or describe what runs. These are never treated as binary."""
     entries = tuple(entries)
     named = {
-        os.fsdecode(name)
+        os.fsdecode(value.strip())
         for entry in entries
         if entry.path == ".SRCINFO"
-        for name in INSTALL.findall(entry.data)
+        for key, _, value in (line.partition(b"=") for line in entry.data.split(b"\n"))
+        if key.strip() == b"install"
     }
     return frozenset(
         e.path
@@ -107,7 +108,12 @@ def is_binary(entry: Entry, critical: frozenset[str]) -> bool:
 
 
 def visible(text: str) -> str:
-    """Show control, invisible and undecodable characters as escapes."""
+    """Show control, invisible and undecodable characters as escapes.
+
+    Text that already looks like an escape is escaped too, so that no two
+    different texts look the same.
+    """
+    text = ESCAPE.sub(_escape("<"), text)
     return "".join(c if c in "\n\t " or not _is_hidden(c) else _escape(c) for c in text)
 
 
@@ -126,6 +132,7 @@ def diff(old: Snapshot, new: Snapshot) -> str:
     after = {e.path: e for e in new.entries}
     old_critical, new_critical = critical_paths(old.entries), critical_paths(new.entries)
     out: list[str] = []
+    budget = _Budget()
     for path in sorted(before.keys() | after.keys(), key=os.fsencode):
         a, b = before.get(path), after.get(path)
         if a == b:
@@ -137,7 +144,7 @@ def diff(old: Snapshot, new: Snapshot) -> str:
         if (a and is_binary(a, old_critical)) or (b and is_binary(b, new_critical)):
             out.append(f"binary: {describe(a)} -> {describe(b)}")
         else:
-            out += _diff_lines(a.data if a else b"", b.data if b else b"")
+            out += _diff_lines(a.data if a else b"", b.data if b else b"", budget)
     return "".join(f"{line}\n" for line in out)
 
 
@@ -171,7 +178,10 @@ def _read(directory: Path, committed: bool) -> Iterator[Entry]:
     records = listing.split(b"\0")[:-1]
     if len(records) > MAX_FILES:
         raise SnapshotError(f"more than {MAX_FILES} files")
-    root = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        root = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as error:
+        raise SnapshotError(f"cannot read the package directory: {error.strerror}") from error
     try:
         for record in records:
             meta, _, raw = record.partition(b"\t")
@@ -276,18 +286,54 @@ def _lines(data: bytes) -> list[str]:
     return _decode(data).split("\n") if data else []
 
 
-def _diff_lines(old: bytes, new: bytes) -> Iterator[str]:
+class _Budget:
+    """Counts line comparisons, across every file of a package."""
+
+    def __init__(self) -> None:
+        self.left = MAX_WORK
+
+
+class _TooSlowError(Exception):
+    pass
+
+
+class _Matcher(difflib.SequenceMatcher[str]):
+    """Stops when the budget runs out. Counting, unlike a clock, is repeatable."""
+
+    a: list[str]
+    b2j: dict[str, list[int]]  # Where each line occurs in b.
+
+    def __init__(self, a: list[str], b: list[str], budget: _Budget) -> None:
+        super().__init__(None, a, b)
+        self.budget = budget
+
+    def find_longest_match(
+        self, alo: int = 0, ahi: int | None = None, blo: int = 0, bhi: int | None = None
+    ) -> difflib.Match:
+        # difflib looks at every place in b where each of these lines occurs.
+        self.budget.left -= sum(1 + len(self.b2j.get(line, ())) for line in self.a[alo:ahi])
+        if self.budget.left < 0:
+            raise _TooSlowError
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+
+def _diff_lines(old: bytes, new: bytes, budget: _Budget) -> Iterator[str]:
     """Compare the real content, and escape only what is shown.
 
-    Escaping first could make two different lines look equal. The last line is
-    empty when the file ends in a newline, so a missing one also shows up.
+    The last line is empty when the file ends in a newline, so a missing one also
+    shows up.
     """
     a, b = _lines(old), _lines(new)
-    if len(a) * len(b) > MAX_DIFF:
-        yield "(too long to match up lines, so all of both versions follows)"
-        yield from (f"-{visible(line)}" for line in a)
-        yield from (f"+{visible(line)}" for line in b)
-        return
-    for number, line in enumerate(difflib.unified_diff(a, b, lineterm="")):
-        if number >= 2:  # Skip the file names, which are shown above.
-            yield visible(line)
+    try:
+        groups = list(_Matcher(a, b, budget).get_grouped_opcodes())
+    except _TooSlowError:
+        yield "(too slow to match up lines, so all of both versions follows)"
+        groups = [[("replace", 0, len(a), 0, len(b))]]
+    for group in groups:
+        yield f"@@ old line {group[0][1] + 1}, new line {group[0][3] + 1} @@"
+        for tag, a1, a2, b1, b2 in group:
+            if tag == "equal":
+                yield from (f" {visible(line)}" for line in a[a1:a2])
+            else:
+                yield from (f"-{visible(line)}" for line in a[a1:a2])
+                yield from (f"+{visible(line)}" for line in b[b1:b2])

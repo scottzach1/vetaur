@@ -149,16 +149,20 @@ exception is treated the same way, never as a pass.
 - Refuse the package, with `SnapshotError`, if any tracked entry is a symlink, a
   submodule, missing or unreadable, or if there is no tracked `PKGBUILD`. None of
   the 29 cached repositories is affected.
-- Refuse if text files total more than 256 KB or binaries more than 2 MB. **There
-  is no partial review**, so padding cannot push a file out of view. A few
-  patch-heavy packages will be refused; that is the accepted cost.
+- Refuse more than 1,000 files, more than 256 KB of text (including file names) or
+  more than 2 MB of binaries. **There is no partial review**, so padding cannot
+  push a file out of view. A few patch-heavy packages will be refused; that is the
+  accepted cost.
 - A package is an AUR package if its `origin` is
   `https://aur.archlinux.org/<pkgbase>`, with or without `.git`. paru clones
   without it. In hook mode `PKGBASE` must match.
 - `prime` reads committed files from `HEAD`, because paru will reset to them.
-- Any other directory gets a full review with no baseline, no state and no
-  metadata. In hook mode it also prints "paru has already run code from this
-  PKGBUILD".
+- `.gitattributes` can make the working tree differ from `HEAD`, for example in
+  line endings. The hook then reviews such a package again after `prime`.
+- Any other directory in a Git repository gets a full review with no baseline, no
+  state and no metadata. Files that Git does not track are not seen, and the output
+  must say so. In hook mode it also prints "paru has already run code from this
+  PKGBUILD". Outside a repository, refuse.
 - Take the digest again after the review and fail if it changed.
 
 A file is binary only if more than 10% of its bytes are NUL or invalid UTF-8.
@@ -174,8 +178,11 @@ Compare stored and current bytes by path, and produce unified diffs with
 `difflib`. No git diff, attributes or external tools. Compare the real content
 and escape only the output, or two different lines could look the same.
 
-A file built for it can keep `difflib` busy for minutes. When the old and new line
-counts multiply to more than 16 million, list both versions in full instead.
+Text that already looks like an escape is escaped too, for the same reason.
+
+A file built for it can keep `difflib` busy for minutes, so each package gets a
+fixed number of line comparisons. Once they run out, list both versions of the
+remaining files in full.
 
 ### State
 

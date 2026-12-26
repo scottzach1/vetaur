@@ -34,7 +34,7 @@ class PackageCase(TempCase):
         self.git("remote", "add", "origin", "https://aur.archlinux.org/demo")
         self.write("PKGBUILD", PKGBUILD)
 
-    def git(self, *args: str) -> None:
+    def git(self, *args: str, stdin: str = "") -> str:
         env = {
             "PATH": "/usr/bin",
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -43,7 +43,10 @@ class PackageCase(TempCase):
             **{f"GIT_{who}_EMAIL": "test@example.com" for who in ("AUTHOR", "COMMITTER")},
         }
         command = ["/usr/bin/git", "-C", str(self.dir), *args]
-        subprocess.run(command, env=env, check=True, capture_output=True)
+        result = subprocess.run(
+            command, env=env, input=stdin, check=True, capture_output=True, text=True
+        )
+        return result.stdout
 
     def write(self, path: str, data: bytes) -> Path:
         """Write a file and track it."""

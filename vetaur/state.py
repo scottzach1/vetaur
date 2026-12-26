@@ -56,6 +56,7 @@ class State:
         return None
 
     def with_review(self, snapshot: Snapshot, policy: str, review: Review) -> State:
+        _require_aur(snapshot)
         return State(self.approved, StoredReview(snapshot.digest, policy, review))
 
 
@@ -66,6 +67,7 @@ def approve(
     maintainers: tuple[str, ...] | None,
 ) -> State:
     """Make a baseline. It needs a finished review, so a failed one cannot."""
+    _require_aur(snapshot)
     time = datetime.now(UTC).isoformat(timespec="seconds")
     return State(Approval(snapshot, time, maintainers, (*facts, *review.findings)))
 
@@ -89,7 +91,7 @@ def save(pkgbase: str, state: State) -> None:
     """Replace the state in one step, so a crash leaves the old or the new one."""
     path = _path(pkgbase)
     approved, last = state.approved, state.last_review
-    if approved and (approved.snapshot.pkgbase != pkgbase or not approved.snapshot.is_aur):
+    if approved and approved.snapshot.pkgbase != pkgbase:
         raise StateError(f"refusing to store another package as {pkgbase}")
     content = {
         "version": VERSION,
@@ -149,6 +151,12 @@ def forget(pkgbase: str) -> bool:
     except OSError as error:
         raise StateError(f"cannot delete {path}: {error.strerror}") from error
     return True
+
+
+def _require_aur(snapshot: Snapshot) -> None:
+    """Refuse other packages, whose names could match one from the AUR."""
+    if not snapshot.is_aur:
+        raise StateError("only AUR packages are remembered")
 
 
 def _path(pkgbase: str) -> Path:

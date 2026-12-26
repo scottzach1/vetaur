@@ -1,5 +1,4 @@
 import os
-import subprocess
 import time
 import unittest
 
@@ -42,15 +41,17 @@ class ReadSnapshot(PackageCase):
 
     def test_recognises_aur_clones(self) -> None:
         for url, expected in (
-            ("https://aur.archlinux.org/demo", True),
-            ("https://aur.archlinux.org/demo.git", True),
+            ("https://aur.archlinux.org/other", True),
+            ("https://aur.archlinux.org/other.git", True),
             ("https://aur.archlinux.org.evil.example/demo", False),
             ("http://aur.archlinux.org/demo", False),
             ("https://github.com/demo/demo", False),
         ):
             with self.subTest(url=url):
                 self.git("remote", "set-url", "origin", url)
-                self.assertEqual(read_snapshot(self.dir).is_aur, expected)
+                result = read_snapshot(self.dir)
+                self.assertEqual(result.is_aur, expected)
+                self.assertEqual(result.pkgbase, "other" if expected else "demo")
 
     def test_refuses_odd_aur_names(self) -> None:
         for name in ("../demo", "demo/", "", "Demo", "a b"):
@@ -105,18 +106,10 @@ class ReadSnapshot(PackageCase):
 
     def test_refuses_merge_conflict(self) -> None:
         self.write("helper", b"x")
-        listing = subprocess.check_output(
-            ["/usr/bin/git", "-C", str(self.dir), "ls-files", "-s", "helper"], text=True
-        )
-        blob = listing.split()[1]
+        blob = self.git("ls-files", "-s", "helper").split()[1]
         self.git("rm", "-q", "--cached", "helper")
         lines = "".join(f"100644 {blob} {stage}\thelper\n" for stage in (1, 2, 3))
-        subprocess.run(
-            ["/usr/bin/git", "-C", str(self.dir), "update-index", "--index-info"],
-            input=lines,
-            text=True,
-            check=True,
-        )
+        self.git("update-index", "--index-info", stdin=lines)
         self.refuse("helper has an unresolved merge conflict")
 
     def test_refuses_too_many_files(self) -> None:
@@ -128,6 +121,32 @@ class ReadSnapshot(PackageCase):
     def test_refuses_padding(self) -> None:
         self.write("padding", b"x\n" * (package.MAX_TEXT // 2))
         self.refuse("bytes of text")
+
+    def test_long_names_count_as_text(self) -> None:
+        for number in range(900):
+            directory = self.dir / ("d" * 200) / f"{number:0200}"
+            directory.mkdir(parents=True)
+            (directory / "f").touch()
+        self.git("add", "-A")
+        self.refuse("bytes of text")
+
+    def test_refuses_unreadable_directory(self) -> None:
+        self.dir.chmod(0o300)
+        self.addCleanup(self.dir.chmod, 0o700)
+        self.refuse("cannot read the package directory")
+
+    def test_large_srcinfo_is_refused_quickly(self) -> None:
+        self.write(".SRCINFO", b"install = a" + b" " * 400_000 + b"x\n")
+        started = time.monotonic()
+        self.refuse("bytes of text")
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_replaced_objects_are_ignored(self) -> None:
+        self.commit()
+        other = self.git("hash-object", "-w", "--stdin", stdin="harmless\n").strip()
+        self.git("replace", self.git("rev-parse", "HEAD:PKGBUILD").strip(), other)
+        self.assertEqual(self.git("show", "HEAD:PKGBUILD"), "harmless\n")
+        self.assertEqual(read_snapshot(self.dir, committed=True).entries[0].data, PKGBUILD)
 
     def test_refuses_large_binaries(self) -> None:
         self.write("blob", b"\0" * (package.MAX_BINARY + 1))
@@ -167,6 +186,8 @@ class Digest(unittest.TestCase):
             [Entry("", False, b"ab")],
             [Entry("a", False, b""), Entry("b", False, b"")],
             [Entry("a", False, b"1:b0:0:")],
+            [Entry("a", False, b"b0")],
+            [Entry("a0b", False, b"")],
             [],
         ]
         self.assertEqual(len({digest(v) for v in variants}), len(variants))
@@ -179,6 +200,12 @@ class Binary(unittest.TestCase):
         self.assertFalse(is_binary(Entry("run", False, b""), none))
         self.assertFalse(is_binary(Entry("run", False, "héllo ✓".encode()), none))
         self.assertTrue(is_binary(Entry("run", False, b"\x7fELF\0\0\0\0"), none))
+
+    def test_whitespace_is_parsed_quickly(self) -> None:
+        started = time.monotonic()
+        for data in (b"install = a" + b" " * 200_000 + b"x", b"\n" * 200_000):
+            critical_paths([Entry(".SRCINFO", False, data)])
+        self.assertLess(time.monotonic() - started, 2)
 
     def test_critical_files_never_are(self) -> None:
         srcinfo = b"pkgbase = demo\n\tinstall = setup.txt\n"
@@ -199,6 +226,9 @@ class Visible(unittest.TestCase):
             ("\u202e\u200b\u00a0\u2028", "<U+202E><U+200B><U+00A0><U+2028>"),
             ("\u3164\ufe0f\U000e0041", "<U+3164><U+FE0F><U+E0041>"),
             ("\udcff", "<0xFF>"),
+            ("\ue000\u0378", "<U+E000><U+0378>"),
+            ("cat <<EOF <file <U <0", "cat <<EOF <file <U <0"),
+            ("<U+202E> <0xFF>", "<U+003C>U+202E> <U+003C>0xFF>"),
         ):
             with self.subTest(text=ascii(text)):
                 self.assertEqual(visible(text), expected)
@@ -215,11 +245,11 @@ class Diff(unittest.TestCase):
             diff(old, new).splitlines(),
             [
                 "=== PKGBUILD: changed",
-                *("@@ -1,3 +1,3 @@", " a", "-b", "+c", " "),
+                *("@@ old line 1, new line 1 @@", " a", "-b", "+c", " "),
                 "=== gone: deleted",
-                *("@@ -1,2 +0,0 @@", "-bye", "-"),
+                *("@@ old line 1, new line 1 @@", "-bye", "-"),
                 "=== new<U+000A>name: added",
-                *("@@ -0,0 +1,2 @@", "+hi", "+"),
+                *("@@ old line 1, new line 1 @@", "+hi", "+"),
             ],
         )
 
@@ -231,11 +261,13 @@ class Diff(unittest.TestCase):
             ("a\u2028b".encode(), b"a\nb"),
             (b"\xff text text", b"<0xFF> text text"),
             (b"", b"\n"),
-            (b"\0", b"\1"),
+            ("\u202e".encode(), b"<U+202E>"),
         ):
             with self.subTest(old=old, new=new):
-                lines = diff(snapshot({"f": old}), snapshot({"f": new})).splitlines()
-                self.assertGreater(len(lines), 1)
+                lines = diff(snapshot({"f": old}), snapshot({"f": new})).splitlines()[2:]
+                removed = [line[1:] for line in lines if line[0] == "-"]
+                added = [line[1:] for line in lines if line[0] == "+"]
+                self.assertNotEqual(removed, added)
 
     def test_escapes_content(self) -> None:
         text = diff(snapshot({"f": b"a\n"}), snapshot({"f": b"\x1b[2K\n"}))
@@ -247,15 +279,41 @@ class Diff(unittest.TestCase):
         new = type(old)("demo", True, entries, digest(entries))
         self.assertEqual(diff(old, new), "=== f: changed\nexecutable: no -> yes\n")
 
+    def test_names_are_not_confused(self) -> None:
+        names = ("a\nb", "a<U+000A>b", "a\tb", "a<U+0009>b")
+        text = diff(snapshot({}), snapshot(dict.fromkeys(names, b"x")))
+        headers = [line for line in text.splitlines() if line.startswith("===")]
+        self.assertEqual(len(set(headers)), len(names))
+        self.assertIn("=== a<U+0009>b: added", headers)
+
+    def test_binary_turning_into_text_is_described(self) -> None:
+        text = diff(snapshot({"f": b"\0"}), snapshot({"f": b"text"}))
+        self.assertIn("binary: 1 bytes", text)
+
     def test_binary_is_described(self) -> None:
         text = diff(snapshot({"f": b"\0"}), snapshot({"f": b"\0\0"}))
         self.assertRegex(text, r"binary: 1 bytes, sha256 \w{64} -> 2 bytes, sha256 \w{64}")
 
     def test_slow_files_are_cut_off_but_complete(self) -> None:
-        # Shared lines between different ones cost difflib a full pass each.
+        # Shared lines between different ones cost difflib a full pass each, and
+        # it takes no shortcuts when the new file has under 200 lines.
         old = b"".join(b"%x\na%x\n" % (i, i % 30) for i in range(20_000))
         new = b"".join(b"%x\nb%x\n" % (i, i % 30) for i in range(20_000))
-        started = time.monotonic()
-        lines = diff(snapshot({"f": old}), snapshot({"f": new})).splitlines()
-        self.assertLess(time.monotonic() - started, 5)
-        self.assertEqual(len(lines), 2 + 2 * 40_001)
+        blank = b"".join(b"%x\n\n" % i for i in range(40_000)) + b"end"
+        cases = {
+            "alternating": ({"f": old}, {"f": new}),
+            "short new file": ({"f": blank}, {"f": b"\n" * 150}),
+            "many files": (
+                {str(i): old[:15_000] for i in range(16)},
+                {str(i): new[:15_000] for i in range(16)},
+            ),
+        }
+        for name, (before, after) in cases.items():
+            with self.subTest(name):
+                started = time.monotonic()
+                lines = diff(snapshot(before), snapshot(after)).splitlines()
+                self.assertLess(time.monotonic() - started, 5)
+                for sign, files in (("-", before), ("+", after)):
+                    shown = sum(line.startswith((sign, " ")) for line in lines)
+                    total = sum(data.count(b"\n") + 1 for data in files.values())
+                    self.assertEqual(shown, total)
