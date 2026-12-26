@@ -57,7 +57,7 @@ def read_snapshot(directory: Path, *, committed: bool = False) -> Snapshot:
     Reads the working tree, which is what paru is about to build. With
     `committed`, reads HEAD instead, because paru will reset to it.
     """
-    pkgbase = _aur_pkgbase(directory)
+    pkgbase = aur_pkgbase(directory)
     entries = tuple(sorted(_read(directory, committed), key=lambda e: os.fsencode(e.path)))
     if not any(e.path == "PKGBUILD" for e in entries):
         raise SnapshotError("there is no tracked PKGBUILD")
@@ -68,6 +68,17 @@ def read_snapshot(directory: Path, *, committed: bool = False) -> Snapshot:
         entries=entries,
         digest=digest(entries),
     )
+
+
+def read_srcinfo(directory: Path) -> tuple[Entry, ...]:
+    """Read only the committed .SRCINFO, which costs little however large the clone is."""
+    record = _git(directory, "ls-tree", "-z", "HEAD", "--", ".SRCINFO")
+    if not record:
+        return ()
+    mode, _, blob = record.partition(b"\t")[0].decode("ascii").split()
+    if mode not in MODES or int(_git(directory, "cat-file", "-s", blob)) > MAX_TEXT:
+        raise SnapshotError(".SRCINFO is not a file of a normal size")
+    return (Entry(".SRCINFO", False, _git(directory, "cat-file", "blob", blob)),)
 
 
 def digest(entries: Iterable[Entry]) -> str:
@@ -184,7 +195,7 @@ def describe(entry: Entry | None) -> str:
     return f"{len(entry.data)} bytes, sha256 {hashlib.sha256(entry.data).hexdigest()}"
 
 
-def _aur_pkgbase(directory: Path) -> str | None:
+def aur_pkgbase(directory: Path) -> str | None:
     """Return the package's AUR name, or None if it is not an AUR clone."""
     if _git(directory, "rev-parse", "--show-prefix").strip():
         return None

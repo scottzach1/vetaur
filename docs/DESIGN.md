@@ -332,7 +332,7 @@ except a pass is refused. Ctrl-C and end of input mean no. The worst findings co
 last, right above the question. Notes are only listed by title, and the number and
 length of model findings shown is limited, so they cannot push a fact off the screen.
 
-For a new package, also show which other clones in paru's cache need it, and its
+For a new package, also show which other clones in paru's cache list it, and its
 maintainers, age and votes on the AUR. If being new is the only concern, say so and
 ask whether the user wants the package. Claude is not told about the age, votes
 or other clones, because a hijacked package can look just as good on those.

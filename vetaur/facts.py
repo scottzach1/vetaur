@@ -12,11 +12,12 @@ from vetaur.package import (
     BLANK,
     PKGBASE,
     TOO_SLOW,
+    aur_pkgbase,
     critical_paths,
     describe,
     install_names,
     is_binary,
-    read_snapshot,
+    read_srcinfo,
     srcinfo,
     visible_name,
 )
@@ -104,25 +105,36 @@ def installed_pkgbases() -> frozenset[str]:
     return frozenset(names)
 
 
-def needed_by(snapshot: Snapshot, clones: Path) -> list[str]:
-    """Return which other clones say that they need this package.
+def needed_by(snapshot: Snapshot, clones: Path) -> dict[str, str] | None:
+    """Return which other AUR clones list this package as a dependency, and as what.
 
     paru fetches everything before it builds, so this explains a dependency. It is
-    only shown, because packages can claim anything.
+    only shown, because packages can claim anything, such as to provide "glibc".
+    None means that some clones could not be read and the others do not list it.
     """
-    names = {value for key, value in srcinfo(snapshot.entries) if key == "pkgname"}
-    names |= {_bare(v) for k, v in srcinfo(snapshot.entries) if k.partition("_")[0] == "provides"}
-    found: list[str] = []
-    for clone in sorted(clones.iterdir()):
-        if clone.name == snapshot.pkgbase or not PKGBASE.fullmatch(clone.name):
-            continue
+    own = srcinfo(snapshot.entries)
+    names = {value for key, value in own if key == "pkgname"}
+    names |= {_bare(value) for key, value in own if key.partition("_")[0] == "provides"}
+    names = {name for name in names if PKGBASE.fullmatch(name)}
+    found: dict[str, str] = {}
+    unknown = False
+    try:
+        directories = sorted(path for path in clones.iterdir() if (path / ".git").exists())
+    except OSError:
+        return None
+    for clone in directories:
         try:
-            entries = read_snapshot(clone, committed=True).entries
+            pkgbase = aur_pkgbase(clone)
+            if pkgbase is None or pkgbase == snapshot.pkgbase:
+                continue
+            info = srcinfo(read_srcinfo(clone))
         except SnapshotError:
+            unknown = True
             continue
-        if any(k.partition("_")[0] in DEPENDS and _bare(v) in names for k, v in srcinfo(entries)):
-            found.append(clone.name)
-    return found
+        wanted = {_bare(value) for key, value in info if key.partition("_")[0] in DEPENDS}
+        if match := wanted & names:
+            found[pkgbase] = snapshot.pkgbase if snapshot.pkgbase in match else min(match)
+    return None if unknown and not found else found
 
 
 def _bare(dependency: str) -> str:

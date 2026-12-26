@@ -7,12 +7,12 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 from vetaur import aur, facts, reviewer, state, terminal
 from vetaur.model import Finding, Level, NotReviewedError, Review, Snapshot, SnapshotError, decide
-from vetaur.package import PKGBASE, diff, read_snapshot, srcinfo, visible_name
+from vetaur.package import PKGBASE, aur_pkgbase, diff, read_snapshot, srcinfo, visible_name
 from vetaur.state import State
 from vetaur.terminal import ask, say
 
@@ -174,14 +174,14 @@ def prime(directories: list[Path], config: Config) -> int:
     result = ALLOWED
     for directory in directories:
         try:
-            snapshot = read_snapshot(directory, committed=True)
-            if snapshot.is_aur and snapshot.pkgbase not in installed:
+            pkgbase = aur_pkgbase(directory)
+            if pkgbase is None:
+                raise SnapshotError("only clones from the AUR can be primed")
+            if pkgbase not in installed:
                 # paru keeps clones of what was removed, or was never installed.
-                absent.append(snapshot.pkgbase)
+                absent.append(pkgbase)
                 continue
             case = prepare(directory, committed=True)
-            if not case.snapshot.is_aur:
-                raise SnapshotError("only clones from the AUR can be primed")
         except NotReviewedError as error:
             say(f"{visible_name(str(directory))} was NOT reviewed: {error}", "1;31")
             result = NOT_REVIEWED
@@ -233,26 +233,28 @@ def prepare(directory: Path, *, committed: bool = False, hook: bool = False) -> 
     if not stored.approved and not installed:
         if hook:
             needed = facts.needed_by(snapshot, directory.resolve().parent)
-            about.append(why_here(needed))
+            if needed is not None:
+                about.append(why_here(needed, snapshot.pkgbase))
         if info:
             about.append(standing(info))
     return Case(snapshot, stored, people, changes, found, tuple(about))
 
 
-def why_here(needed: list[str]) -> str:
+def why_here(needed: dict[str, str], pkgbase: str) -> str:
     if not needed:
-        return "No other package in paru's cache needs it, so it is probably one you asked for."
-    more = f" and {len(needed) - 5} more" if len(needed) > 5 else ""
-    return f"In paru's cache, it is needed by: {', '.join(needed[:5])}{more}"
+        return "No other package in paru's cache lists it, so it is probably one you asked for."
+    names = [clone if name == pkgbase else f"{clone} (as {name})" for clone, name in needed.items()]
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"In paru's cache, these list it as a dependency: {', '.join(names[:5])}{more}"
 
 
 def standing(info: aur.Info) -> str:
     """Describe a package's standing on the AUR. A hijacked one can look just as good."""
     parts = [f"maintained by {', '.join(info.maintainers) or 'nobody'}"]
     if info.submitted is not None:
-        parts.append(f"first submitted {date.fromtimestamp(info.submitted)}")
+        parts.append(f"first submitted {datetime.fromtimestamp(info.submitted, UTC).date()}")
     if info.modified is not None:
-        parts.append(f"last updated {date.fromtimestamp(info.modified)}")
+        parts.append(f"last updated {datetime.fromtimestamp(info.modified, UTC).date()}")
     if info.votes is not None:
         parts.append(f"{info.votes} votes")
     return f"On the AUR: {', '.join(parts)}"
