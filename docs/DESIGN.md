@@ -1,7 +1,7 @@
 # vetaur: design
 
 Status: draft 3, revised after an independent review and a recheck against real
-packages (section 13). Steps 1 and 2 of the build order (section 11) are implemented.
+packages (section 13). Steps 1 to 3 of the build order (section 11) are implemented.
 
 `vetaur` has Claude review an AUR package's build files before anything from
 the package runs, then allows or blocks the build. It is a standalone command
@@ -264,7 +264,11 @@ not stop Bash from running the file, and a changed key deserves a question.
 The system prompt holds the task, threat model and severity rules. The payload
 goes to stdin: trusted facts and metadata first, then diffs, then every current
 file. Each untrusted section sits between markers with a random nonce made for
-that run. Control and invisible characters appear as escapes.
+that run. Control and invisible characters appear as escapes. With a baseline, it also
+gets the findings the user accepted then.
+
+The policy version is a hash of the prompt and schema, with the model and effort.
+Changing any of them makes a stored review count as out of date.
 
 The model must:
 
@@ -303,8 +307,8 @@ Command:
 
 - Working directory: a new, empty, private temporary directory.
 - Environment: only `HOME`, `PATH=/usr/bin`, `LANG`, `CLAUDE_CONFIG_DIR`,
-  `ANTHROPIC_API_KEY` and proxy variables.
-- 180-second timeout and an output cap. Kill the process group on timeout.
+  `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and proxy variables.
+- 180-second timeout and an output cap. Always kill the process group afterwards.
 - Success needs exit 0, `is_error` false, and `structured_output` that passes our
   own validation. Anything else is `ReviewError`. No automatic retry or fallback.
 
@@ -383,8 +387,9 @@ outside the standard library.
 - **Hook, stub Claude:** pass, ask, block, crash, timeout and bad output, each
   checking the exit code and what was stored. A top-level marker in the PKGBUILD
   proves that nothing was executed.
-- **Isolation, real Claude:** a package whose hook would create a marker file.
-  Re-run after Claude Code updates.
+- **Isolation, real Claude:** a package whose hook would create a marker file, with
+  a control that proves the hook works. Run `VETAUR_LIVE=1 dev/check` after Claude
+  Code updates.
 - **Detection, real Claude, run by hand:** inert reconstructions of the 2025 and
   2026 attacks, plus the 29 cached repositories.
 

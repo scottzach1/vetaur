@@ -128,7 +128,11 @@ def visible(text: str) -> str:
     Text that already looks like an escape is escaped too, so that no two
     different texts look the same.
     """
-    text = ESCAPE.sub(_escape("<"), text)
+    return harmless(ESCAPE.sub(_escape("<"), text))
+
+
+def harmless(text: str) -> str:
+    """Escape hidden characters only. For text that may already hold escapes."""
     return "".join(c if c in "\n\t " or not _is_hidden(c) else _escape(c) for c in text)
 
 

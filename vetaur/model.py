@@ -19,6 +19,10 @@ class StateError(NotReviewedError):
     """Stored state cannot be read or written."""
 
 
+class ReviewError(NotReviewedError):
+    """Claude did not finish a review."""
+
+
 class Level(IntEnum):
     NOTE = 0
     ASK = 1
@@ -42,6 +46,8 @@ class Snapshot:
 
 @dataclass(frozen=True)
 class Finding:
+    """One concern. Its text has hidden characters escaped, so it is safe to show."""
+
     source: Literal["fact", "model"]
     level: Level
     code: str
