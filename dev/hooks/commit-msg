@@ -6,12 +6,17 @@ scopes='cli|snapshot|facts|reviewer|state|paru|dev|deps'
 
 # Git runs this before its own cleanup, so drop the `commit -v` diff, comments
 # and stray blank lines first.
-message=$(sed '/^# -\{1,\} >8 -\{1,\}$/,$d' "$1" | git stripspace -s)
-# Git itself refuses an empty message.
-[ -n "$message" ] || exit 0
+# With "committed" as well, the message is final, so nothing is let through.
+if [ "${2-}" = committed ]; then
+	message=$(cat "$1")
+else
+	message=$(sed '/^# -\{1,\} >8 -\{1,\}$/,$d' "$1" | git stripspace -s)
+	# Git itself refuses an empty message.
+	[ -n "$message" ] || exit 0
+fi
 
 subject=$(printf '%s\n' "$message" | sed -n 1p)
-case $subject in
+case ${2-}$subject in
 	"Merge "* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
 esac
 

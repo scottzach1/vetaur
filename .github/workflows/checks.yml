@@ -2,6 +2,8 @@ name: checks
 
 on:
   pull_request:
+  push:
+    branches: [main]
   schedule:
     # Weekly, because Python and Git on Arch move on without us.
     - cron: "17 18 * * 0"
@@ -23,7 +25,9 @@ jobs:
     container: archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
     steps:
       # First, because checkout only fetches history if it finds Git.
-      - run: pacman -Syu --noconfirm --needed git python uv
+      # The keyring goes before the rest, or newer signing keys are unknown.
+      - run: pacman -Sy --noconfirm --needed archlinux-keyring
+      - run: pacman -Su --noconfirm --needed git python uv
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The commit that will land on main, with history to check the messages.

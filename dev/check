@@ -12,6 +12,6 @@ trap 'rm -f "$message"' EXIT
 commits=$(git rev-list origin/main..HEAD)
 for commit in $commits; do
 	git log -1 --format=%B "$commit" >"$message"
-	dev/hooks/commit-msg "$message"
+	dev/hooks/commit-msg "$message" committed
 done
 /usr/bin/python3 -W error -m unittest discover -s tests -t . "$@"

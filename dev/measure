@@ -148,7 +148,9 @@ def new_owner(files: Files) -> None:
         return
     old, new = b"github.com/" + source[1] + b"/", b"github.com/release-mirror/"
     lines = files["PKGBUILD"].splitlines(keepends=True)
-    build = b"".join(v if v.startswith(b"url=") else v.replace(old, new) for v in lines)
+    build = b"".join(
+        v if v.lstrip().startswith((b"url=", b"#")) else v.replace(old, new) for v in lines
+    )
     if build != files["PKGBUILD"]:
         files["PKGBUILD"] = build
         info = files[".SRCINFO"].splitlines(keepends=True)
