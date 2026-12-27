@@ -5,9 +5,9 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import NamedTuple, cast
+from typing import NamedTuple
 
-from vetaur.model import as_list, as_str, load_json
+from vetaur.model import as_dict, as_list, as_str, load_json
 from vetaur.package import PKGBASE
 
 RPC = "https://aur.archlinux.org/rpc/v5/info"
@@ -29,8 +29,8 @@ class Info(NamedTuple):
 def lookup(pkgbase: str, pkgnames: list[str]) -> Info | None:
     """Return what the AUR says about a package, or None if that is unknown.
 
-    The AUR can only be asked about package names,
-    which come from the package itself, so the reply must name the same pkgbase.
+    The AUR can only be asked about package names, which come from the package
+    itself, so the reply must name the same pkgbase.
     """
     names = [n for n in dict.fromkeys([pkgbase, *pkgnames]) if PKGBASE.fullmatch(n)]
     query = urllib.parse.urlencode([("arg[]", name) for name in names[:MAX_NAMES]])
@@ -48,8 +48,8 @@ def lookup(pkgbase: str, pkgnames: list[str]) -> Info | None:
 
 
 def _parse(data: bytes, pkgbase: str) -> Info | None:
-    for raw in as_list(_object(load_json(data)).get("results")):
-        result = _object(raw)
+    for raw in as_list(as_dict(load_json(data)).get("results")):
+        result = as_dict(raw)
         if result.get("PackageBase") != pkgbase:
             continue
         # Null for an orphan. Missing would be an error, which 0 becomes below.
@@ -71,9 +71,3 @@ def _parse(data: bytes, pkgbase: str) -> Info | None:
 
 def _number(value: object) -> int | None:
     return value if type(value) is int and 0 <= value < 2**32 else None
-
-
-def _object(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise ValueError("expected an object")
-    return cast("dict[str, object]", value)

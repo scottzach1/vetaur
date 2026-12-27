@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import cast
 
 from vetaur.model import (
     Finding,
@@ -19,6 +18,7 @@ from vetaur.model import (
     ReviewError,
     Snapshot,
     as_bool,
+    as_dict,
     as_list,
     as_object,
     as_str,
@@ -105,7 +105,6 @@ SCHEMA: dict[str, object] = {
     },
 }
 LEVELS = {"block": Level.BLOCK, "ask": Level.ASK, "note": Level.NOTE}
-
 
 _lock = threading.Lock()
 _running: set[int] = set()
@@ -237,21 +236,15 @@ def _kill(pid: int) -> None:
 def _reason(output: bytes) -> str:
     """Return the error message in Claude's answer, if there is one."""
     with contextlib.suppress(ValueError):
-        reply = load_json(output)
-        if isinstance(reply, dict):
-            result = cast("dict[str, object]", reply).get("result")
-            return result if isinstance(result, str) else ""
+        return as_str(as_dict(load_json(output)).get("result"))
     return ""
 
 
 def _parse(output: bytes) -> Review:
-    reply = load_json(output)
-    if not isinstance(reply, dict):
-        raise ValueError("expected an object")
-    result = cast("dict[str, object]", reply)
-    if result.get("is_error") is not False:
+    reply = as_dict(load_json(output))
+    if reply.get("is_error") is not False:
         raise ReviewError(f"Claude failed: {_flat(_reason(output)[:300]) or 'no reason given'}")
-    answer = as_object(result.get("structured_output"), "summary", "complete", "findings")
+    answer = as_object(reply.get("structured_output"), "summary", "complete", "findings")
     return Review(
         summary=harmless(as_str(answer["summary"])),
         complete=as_bool(answer["complete"]),

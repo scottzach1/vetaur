@@ -90,11 +90,15 @@ def load_json(text: str | bytes) -> object:
         raise ValueError("JSON is nested too deeply") from error
 
 
-def as_object(value: object, *keys: str) -> dict[str, object]:
-    """Check for a JSON object with exactly these keys."""
+def as_dict(value: object) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError("expected an object")
-    result = cast("dict[str, object]", value)
+    return cast("dict[str, object]", value)
+
+
+def as_object(value: object, *keys: str) -> dict[str, object]:
+    """Check for a JSON object with exactly these keys."""
+    result = as_dict(value)
     if result.keys() != set(keys):
         raise ValueError(f"expected exactly these keys: {', '.join(keys)}")
     return result
