@@ -109,8 +109,6 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
     """Review the package in a directory, and ask if it is not a plain pass."""
     try:
         case = prepare(directory, hook=hook)
-        if hook and case.snapshot.is_aur and os.environ.get("PKGBASE") != case.snapshot.pkgbase:
-            raise SnapshotError("this is not the package that paru is about to build")
     except NotReviewedError as error:
         # There is nothing to retry or to show.
         name = os.environ.get("PKGBASE", "") if hook else directory.resolve().name
@@ -226,7 +224,7 @@ def to_prime(directories: list[Path]) -> tuple[list[Case], int]:
                 # paru keeps clones of what was removed, or was never installed.
                 absent.append(pkgbase)
                 continue
-            case = prepare(directory, committed=True)
+            case = prepare(directory, committed=True, installed=True)
         except NotReviewedError as error:
             record(WARNING, f"NOT REVIEWED {name}: {error}")
             say(f"{name} was NOT reviewed: {error}", RED)
@@ -241,8 +239,13 @@ def to_prime(directories: list[Path]) -> tuple[list[Case], int]:
     return cases, result
 
 
-def prepare(directory: Path, *, committed: bool = False, hook: bool = False) -> Case:
+def prepare(
+    directory: Path, *, committed: bool = False, hook: bool = False, installed: bool | None = None
+) -> Case:
+    """Find out all that is known without Claude. `installed` saves looking it up again."""
     snapshot = read_snapshot(directory, committed=committed)
+    if hook and snapshot.is_aur and os.environ.get("PKGBASE") != snapshot.pkgbase:
+        raise SnapshotError("this is not the package that paru is about to build")
     if not snapshot.is_aur:
         found = facts.find_facts(snapshot, None, "", None, installed=False)
         return Case(snapshot, State(), None, "", found)
@@ -253,7 +256,8 @@ def prepare(directory: Path, *, committed: bool = False, hook: bool = False) -> 
     info = aur.lookup(snapshot.pkgbase, package_names(snapshot))
     people = info.maintainers if info else None
     changes = diff(stored.approved.snapshot, snapshot) if stored.approved else ""
-    installed = snapshot.pkgbase in facts.installed_pkgbases()
+    if installed is None:
+        installed = snapshot.pkgbase in facts.installed_pkgbases()
     found = facts.find_facts(snapshot, stored.approved, changes, people, installed=installed)
     about: tuple[str, ...] = ()
     if not stored.approved and not installed:
