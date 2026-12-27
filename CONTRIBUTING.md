@@ -42,9 +42,9 @@ Refs #2
 
 | Scope | For |
 |---|---|
-| `cli` | Commands, prompts, terminal output, config |
-| `snapshot` | Reading package files, digests, diffs |
-| `facts` | Deterministic checks and AUR metadata |
+| `cli` | Commands, questions, output, settings, the log and the version check |
+| `snapshot` | Reading package files, digests, diffs, escaping |
+| `facts` | Deterministic checks, AUR metadata, what is shown about new packages |
 | `reviewer` | Prompt, schema, Claude subprocess, decision |
 | `state` | Approvals and stored reviews |
 | `paru` | The paru hook |

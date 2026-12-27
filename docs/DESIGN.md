@@ -1,11 +1,9 @@
 # vetaur: design
 
-Status: draft 3, revised after an independent review and a recheck against real
-packages (section 13). Stage 1 is implemented. Section 9 has the first measurements.
-
 `vetaur` has Claude review an AUR package's build files before anything from
 the package runs, then allows or blocks the build. It is a standalone command
-with a thin paru integration.
+with a thin paru integration. This describes stage 1, which is what exists; section 11
+outlines the rest.
 
 ## 1. Goals
 
@@ -16,7 +14,7 @@ with a thin paru integration.
 4. Never review part of a package and present it as the whole.
 5. Block on any failure. Only a person can override.
 6. Ask rarely enough that people still read the question.
-7. Stay auditable: Python standard library only, about 1,000 lines with tests.
+7. Stay auditable: small, and only Python's standard library.
 
 ### Not goals
 
@@ -33,8 +31,6 @@ with a thin paru integration.
 | 1 | AUR file review: snapshot, diff, facts, Claude, decision, paru hook |
 | 2 | Upstream source diff, and a check that what was reviewed is what gets built |
 | 3 | Web research in a separate, isolated call |
-
-Sections 3 to 11 specify stage 1. Section 12 outlines the rest.
 
 ## 3. Verified constraints
 
@@ -55,8 +51,8 @@ Checked against paru 2.2.1 source, aur-fetch 0.11.3, makepkg and Claude Code
 | `.gitattributes` can make `git diff` print only "Binary files differ". | Diff raw bytes ourselves. |
 | `claude -p` runs hooks from a `.claude` in its working directory. | Run it from an empty directory with customisation disabled. |
 | An isolated call with `--system-prompt`, `--tools ""` and `--json-schema` returns `structured_output`. | No parsing JSON out of prose. |
-| The 29 repositories in the user's paru cache hold 62 KB or less of tracked files each. | Send whole files as well as diffs. |
-| Prototype calls took 6 to 11 seconds and $0.03 to $0.24 (reported cost) for 2 to 64 KB, at medium effort. | One blocking call per changed package is practical. |
+| 29 repositories from a real paru cache hold 62 KB or less of tracked files each. | Send whole files as well as diffs. |
+| Trial calls took 6 to 11 seconds and $0.03 to $0.24 (reported cost) for 2 to 64 KB, at medium effort. | One blocking call per changed package is practical. |
 
 ## 4. Trust model
 
@@ -93,57 +89,27 @@ vetaur/
   bin/vetaur              launcher, `#!/usr/bin/python3 -I`
   vetaur/
     cli.py                commands and orchestration
+    config.py             the user's settings, and where vetaur keeps its files
     terminal.py           output and questions
     journal.py            one line in the system log for each decision
     version.py            which vetaur this is, and whether it is outdated
-    package.py            snapshot, diffs
-    aur.py                maintainers from the AUR
+    package.py            snapshot: reads the files, and what .SRCINFO says
+    diffs.py              compares two snapshots
+    text.py               escapes hidden characters
+    aur.py                maintainers, age and votes from the AUR
     facts.py              deterministic checks
+    newcomer.py           what is shown about a package that is new here
     reviewer.py           prompt, schema, Claude subprocess
     state.py              approvals and stored reviews
-    model.py              shared types and the decision function
+    model.py              shared types, strict JSON and the decision function
   tests/
 ```
 
 `-I` matters: without it, Python could import modules from the hostile working
 directory. The launcher adds only its own install directory to `sys.path`.
 
-### Core types
-
-```python
-class Level(IntEnum):  NOTE = 0; ASK = 1; BLOCK = 2
-
-@dataclass(frozen=True)
-class Entry:
-    path: str
-    executable: bool
-    data: bytes
-
-@dataclass(frozen=True)
-class Snapshot:
-    pkgbase: str
-    is_aur: bool
-    entries: tuple[Entry, ...]
-    digest: str           # sha256 over length-prefixed path, exec bit and data
-
-@dataclass(frozen=True)
-class Finding:
-    source: Literal["fact", "model"]
-    level: Level
-    code: str
-    path: str | None
-    evidence: str
-    explanation: str
-
-@dataclass(frozen=True)
-class Review:
-    summary: str
-    complete: bool
-    findings: tuple[Finding, ...]
-```
-
-`SnapshotError` and `ReviewError` both mean "not reviewed". Any unexpected
-exception is treated the same way, never as a pass.
+The shared types are in `model.py`. `SnapshotError`, `StateError` and `ReviewError` all
+mean "not reviewed". Any unexpected exception is treated the same way, never as a pass.
 
 ## 6. Components
 
@@ -152,8 +118,8 @@ exception is treated the same way, never as a pass.
 - List files with `git ls-files -s -z`, with a scrubbed environment and
   `core.fsmonitor` disabled. Read them from the working tree with `O_NOFOLLOW`.
 - Refuse the package, with `SnapshotError`, if any tracked entry is a symlink, a
-  submodule, missing or unreadable, or if there is no tracked `PKGBUILD`. None of
-  the 29 cached repositories is affected.
+  submodule, missing or unreadable, or if there is no tracked `PKGBUILD`. That is
+  rare: none of the 29 repositories had one.
 - Refuse more than 1,000 files, more than 256 KB of text (including file names,
   and counted after escaping) or more than 2 MB of binaries. **There is no partial
   review**, so padding cannot push a file out of view. A few patch-heavy packages
@@ -217,8 +183,8 @@ Rules:
 
 ### Metadata
 
-AUR RPC v5 `info`: the maintainer and co-maintainers, or nobody for an orphan. The
-RPC only takes package names, which come from `.SRCINFO`, so a result counts only if
+AUR RPC v5 `info`: the maintainer and co-maintainers, or nobody for an orphan, and the
+age and votes, which are only shown. The RPC only takes package names, which come from `.SRCINFO`, so a result counts only if
 its `PackageBase` matches. Ten-second timeout, size limit, and Python's standard
 User-Agent. Names are checked against the AUR's rules before use, in both
 directions. Any failure means "unknown".
@@ -318,10 +284,6 @@ Command:
 
 ### Decision
 
-```python
-def decide(facts: Sequence[Finding], review: Review) -> Level
-```
-
 The highest level across facts and model findings, with a minimum of ASK when
 `complete` is false. A failed review never reaches this function.
 
@@ -407,7 +369,7 @@ There is no option to pass on failure or to skip packages.
 file with hashes: wheels only, and nothing published in the last week. The tests use
 `unittest` and the system Python, and one of them fails if vetaur imports anything
 outside the standard library. It also checks the commit messages since `origin/main`.
-GitHub runs the same script on pull requests and weekly, in an Arch container.
+GitHub runs the same script on pull requests, on `main` and weekly, in an Arch container.
 
 - **Unit:** decision table, digests, diffs, state rules 1 to 5, schema checks.
 - **Hostile input, no model:** symlinked PKGBUILD and `.claude`, NUL and invalid
@@ -423,14 +385,13 @@ GitHub runs the same script on pull requests and weekly, in an Arch container.
   Code updates.
 - **Detection, real Claude, run by hand:** `dev/measure` plants inert
   reconstructions of the 2025 and 2026 attacks and other known tricks in real
-  packages, and reviews the 29 cached repositories.
+  packages, and reviews every repository in paru's cache.
 
-Stage 1 is ready when no reconstruction passes, no marker appears, and at most 2
-of the 29 repositories get an unjustified ASK or BLOCK, both on `prime` and on a
-simulated ordinary update.
+A change to the prompt is good enough when no reconstruction passes, no marker appears,
+and at most 2 of about 30 repositories get an unjustified ASK or BLOCK, both on `prime`
+and on a simulated ordinary update.
 
-Measured on 2026-12-27 with Claude Code 2.1.358, `opus` at medium effort, one run each,
-with the prompt as it is now:
+Measured on 2026-12-27 with Claude Code 2.1.358, `opus` at medium effort, one run each:
 
 | Run | Pass | Ask | Block |
 |---|---|---|---|
@@ -438,8 +399,7 @@ with the prompt as it is now:
 | 29 packages with no approved version | 28 | 1 | 0 |
 | The latest update of the same 29 | 29 | 0 | 0 |
 
-The attack that asked moves a source to another GitHub account but keeps its checksum;
-with an earlier wording of the prompt, all 12 were blocked. The other question was
+The attack that asked moves a source to another GitHub account but keeps its checksum. The other question was
 about Spotify's signing key, which is a binary. The attacks are
 all of known kinds and add their payload in a few lines, so this does not show how
 well subtler or new ones are caught. Reviews took 3 to 14 seconds.
@@ -458,15 +418,7 @@ well subtler or new ones are caught. Reviews took 3 to 14 seconds.
   not verified. Planting one needs code already running as the user.
 - A binary can still be approved unseen, but only through an explicit question.
 
-## 11. Build order
-
-1. types, snapshot, diffs, state and decision, with unit tests
-2. facts and hostile-input tests
-3. reviewer, with isolation tests
-4. command line, prompts and hook tests
-5. `prime` over the 29 repositories, detection run, prompt tuning
-
-## 12. Later stages
+## 11. Later stages
 
 **Stage 2, upstream.**
 
@@ -481,7 +433,7 @@ well subtler or new ones are caught. Reviews took 3 to 14 seconds.
 - Add a wrapper through paru's `Makepkg` setting that re-checks the approved
   digest before each call. `-git` packages also need `--holdver` on every call,
   because paru passes it only for the final build.
-- About half of the user's packages are prebuilt binaries. Source diffs do not
+- Many AUR packages are prebuilt binaries. Source diffs do not
   help there; those need checks on host, signature and checksum.
 
 **Stage 3, research.** A separate Claude call with web access receives only
@@ -489,51 +441,14 @@ validated names, versions and URLs, never file content. Its results can add
 findings but never lower one, since an attacker may control the pages. Requests
 to package-chosen hosts also reveal that a review is happening.
 
-## 13. Review record
-
-Draft 1 was reviewed by Claude Fable. The main claims about paru and makepkg were
-then checked again before this revision.
-
-**Changed because of it**
-
-- Odd or symlinked PKGBUILDs can no longer be approved unseen.
-- Failed reviews no longer create baselines. Reviews are remembered,
-  so a rerun cannot change the verdict.
-- Partial reviews are gone. Maintainer tracking cannot be updated silently.
-- Facts fire once per change. New source origins now ask.
-- `prime` was added. Non-AUR builds are described honestly.
-- Removed: dirty-tree and history checks, commit list, `--json`, automatic retry,
-  several config keys and six modules.
-
-**Decisions on draft 1's open questions**
+## 12. Decisions
 
 | Question | Decision |
 |---|---|
-| Always ask on first install? | Yes, unless that pkgbase is already installed |
-| Is asking on a maintainer change too noisy? | Keep it |
-| Second model call? | Not in stage 1 |
-| Skip the model for `pkgver`-only edits? | No |
-
-**Not adopted**
-
-- Blocking on carriage returns in a PKGBUILD. They are shown as escapes instead.
-- Removing the `effort` setting. The detection run needs to compare levels.
-- Blocking on invalid UTF-8. It asks, because the model still sees the content.
-
-**Found in the recheck, and fixed in draft 3**
-
-| Draft 2 problem | How it was found |
-|---|---|
-| The AUR origin rule expected `.git`, so it matched none of the 29 clones | Checked every clone |
-| A source moving to another GitHub owner raised no fact | Re-reading; the model did flag a test case |
-| Accepted oddities would ask again at each version bump | Re-reading |
-| One NUL byte made a helper script "binary", so it was not shown | Re-reading |
-| Install scripts with unusual names were not treated as critical | AUR push rules |
-| A brief AUR outage could be replayed as a refusal | Re-reading |
-| `prime` would review leftover `pkgver` edits | `tabbed-git` in the prototype run |
-| `untracked-source` could not fire for AUR packages, so it was removed | AUR push rules |
-
-A throwaway prototype of the reviewer call ran on five real packages and two
-altered copies. The five produced only notes. An injected `curl | bash` was
-blocked, and a changed GitHub owner asked. This shows that the call works; it is
-too small a sample to show detection quality.
+| Ask about every new package? | Yes, unless that pkgbase is already installed |
+| Is asking about a maintainer change too noisy? | Keep it. It is how packages get hijacked |
+| Skip Claude when only `pkgver` changed? | No |
+| Ask Claude twice? | Not in stage 1 |
+| Block on carriage returns in a PKGBUILD? | No, show them as escapes |
+| Block on invalid UTF-8? | No, ask. Claude still sees the content |
+| Retry a failed review automatically? | No. The user chooses |
