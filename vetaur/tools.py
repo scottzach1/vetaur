@@ -133,7 +133,9 @@ class Tools:
             commit = part.old
         files = part.repository.files(commit)
         # Claude only knows a strange name as it is shown.
-        name = path if path in files else next((p for p in files if visible_name(p) == path), "")
+        # Another file can have that as its real name, so only what is shown counts.
+        shown = path in files and visible_name(path) == path
+        name = path if shown else next((p for p in files if visible_name(p) == path), "")
         mode, blob = files.get(name, ("", ""))
         if not blob:
             raise ValueError("no such file in that version")
@@ -148,7 +150,7 @@ class Tools:
         _, part = self._part(arguments)
         start = _text(arguments, "start", "")
         files = sorted(part.repository.files(part.new))
-        names = [visible_name(p) for p in files if p.startswith(start)]
+        names = [name for p in files if (name := visible_name(p)).startswith(start)]
         return _page("\n".join(names), _number(arguments, "page"))[0]
 
     def search(self, arguments: dict[str, object]) -> str:

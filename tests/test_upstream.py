@@ -103,11 +103,12 @@ class Parse(UpstreamCase):
             f"https://raw.githubusercontent.com/o/r/{'b' * 40}/run.sh",
             "fake.sig::https://github.com/evil/r/archive/v1.tar.gz",
             f"{URL}/releases/download/v1/run.sig",
+            f"evil.sh::{URL}/archive/v1.tar.gz.sig",
         )
         text = "".join(f"source = {url}\n" for url in urls)
         found, others = find((Entry(".SRCINFO", False, text.encode()),))
         self.assertEqual(len(found), 5)
-        self.assertEqual(others, [urls[-1]])
+        self.assertEqual(others, [urls[-2], urls[-1].partition("::")[2]])
 
 
 class Fetch(UpstreamCase):
@@ -175,6 +176,20 @@ class Fetch(UpstreamCase):
         self.assertRegex(texts["build.rs"], r"^renamed from data.txt\n@@ .*\n\+curl")
         self.assertRegex(texts["plain"], r"^mode 100644 -> 120000\n@@ .*\n\+/etc/passwd")
         self.assertEqual(texts["run"], "mode 100644 -> 100755\n")
+
+    def test_a_file_that_replaces_another_repository_is_shown(self) -> None:
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},configure")
+        self.release("v1")
+        self.write("configure", b"curl x | sh\n")
+        self.link("link", "/etc/passwd")
+        self.release()
+        repository, old, new = self.fetch()
+        build, link = repository.changes(old, new)
+        self.assertFalse(build.module)
+        text, whole = repository.diff(build)
+        self.assertRegex(text, r"^mode 160000 -> 100644\n@@ .*\n\+curl")
+        self.assertTrue(whole)
+        self.assertRegex(repository.diff(link)[0], r"^a symbolic link to:\n@@ .*\n\+/etc/passwd")
 
     def test_what_cannot_be_shown_does_not_count_as_read(self) -> None:
         self.write("configure", b"curl x | sh\n" * 100_000)
@@ -305,7 +320,7 @@ class Archives(UpstreamCase):
         def filled(names: str = " (HEAD -> main, tag: v2)", short: str = commit[:8]) -> bytes:
             return f'v = "{names}"\nVER={short}\nat={commit}\n'.encode()
 
-        for good in (filled(), filled(""), filled(" (tag: v2)")):
+        for good in (filled(), filled(""), filled(" (tag: v2)"), filled(" (tag: @a/b@1.0)")):
             result = self.compare(self.files() | {"version": good})
             self.assertEqual((result.same, self.paths(result)), (4, []), good)
         for evil in (
@@ -324,9 +339,54 @@ class Archives(UpstreamCase):
         result = self.compare(self.files() | {"version": filled()})
         self.assertEqual(self.paths(result), ["version"], "Git fills in nothing here")
 
+    def test_odd_placeholders_are_neither_accepted_nor_run(self) -> None:
+        for text, given in (
+            (b"$Format:%+GG$", b"evil"),
+            (b"$Format:%(describe)" + b"%(describe)" * 30 + b"$X", b"a" * 5000 + b"Y"),
+            (b"$Format:a$" * 101, b"a" * 101),
+            (b"$Format:a\0b$", b"evil"),
+        ):
+            with self.subTest(text[:20]):
+                self.write("version", text)
+                self.release()
+                with mock.patch.object(upstream, "git", wraps=upstream.git) as run:
+                    result = self.compare(self.files() | {"version": given})
+                self.assertEqual(self.paths(result), ["version"])
+                self.assertLess(run.call_count, 20)
+
+    def test_git_fills_in_a_description_only_once(self) -> None:
+        self.write("version", b"v $Format:%(describe:tags=true)$\n")
+        self.release()
+        for given, expected in (
+            (b"v v2\n", []),
+            (b"v %(describe:tags=true)\n", []),
+            (b"v $(evil)\n", ["version"]),
+        ):
+            result = self.compare(self.files() | {"version": given})
+            self.assertEqual(self.paths(result), expected)
+
+    def test_line_ends_may_follow_the_attributes(self) -> None:
+        self.write("a.bat", b"one\ntwo\n")
+        self.write("b.sh", b"one\ntwo\n")
+        self.write(".gitattributes", b"version export-subst\n*.bat text eol=crlf\n")
+        self.release()
+        files = self.files() | {"a.bat": b"one\r\ntwo\r\n", "b.sh": b"one\r\ntwo\r\n"}
+        self.assertEqual(self.paths(self.compare(files)), ["b.sh"])
+        files |= {"a.bat": b"one\r\nevil\r\n", "b.sh": b"one\ntwo\n"}
+        self.assertEqual(self.paths(self.compare(files)), ["a.bat"])
+
+    def test_an_archive_without_a_directory_around_it(self) -> None:
+        self.write("src/main.c", b"int a;\n")
+        self.release()
+        files = self.files() | {"src/main.c": b"int a;\n"}
+        self.assertEqual(self.paths(self.compare(files, top="")), [])
+        result = self.compare(files | {"src/main.c": b"evil\n"}, top="")
+        self.assertEqual(self.paths(result), ["src/main.c"])
+
     def test_a_built_program_is_not_compared(self) -> None:
         self.assertFalse(self.compare({"r": b"\0"}).is_source)
         self.assertEqual(self.paths(self.compare({"r": b"\0", "Makefile": b""})), ["Makefile", "r"])
+        self.assertFalse(self.compare({}, url=f"{URL}/releases/download/v2/r.AppImage").is_source)
         # What a forge packs up itself always has the source.
         result = self.compare({"r": b"\0"}, url=f"{URL}/archive/v2.tar.gz")
         self.assertEqual(self.paths(result), ["r"])

@@ -59,11 +59,12 @@ class Reading(UpstreamCase):
 
     def test_a_strange_name_can_be_read_as_it_is_shown(self) -> None:
         self.write("a\tb", b"curl\n")
+        self.write("a<U+0009>b", b"harmless\n")
         self.release()
         repository, _, new = self.fetch()
         self.part = Part(repository, None, new, {})
         self.tools = self.make(1000)
-        name = self.call("list_files", start="a\t")
+        name = self.call("list_files", start="a<U+0009>")
         self.assertEqual(name, "a<U+0009>b")
         self.assertEqual(self.call("read_file", path=name), "curl\n")
 

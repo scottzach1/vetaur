@@ -282,7 +282,7 @@ def prepare(
     stored = state.load(snapshot.pkgbase)
     last = deep.load(snapshot.pkgbase)
     concerns = last.concerns(snapshot.digest) if last else ()
-    if last and not concerns and last.concerns(last.digest):
+    if last and not (concerns or committed) and last.concerns(last.digest):
         # Git can check files out with other line ends than those that it stores.
         concerns = last.concerns(read_snapshot(directory, committed=True).digest)
     case = Case(snapshot, stored, None, "", (), concerns)
@@ -359,7 +359,7 @@ def review_source(target: str, config: Config) -> int:
         return NOT_REVIEWED
     with upstream.limited_memory():
         found = deep.find_facts(compared, last)
-    for one, part, since, _, _ in compared:
+    for (one, *_), part, since, _, _ in compared:
         say(f"  {one.url} {one.ref}, compared with {since}: {len(part.changes)} changed files")
     say(f"vetaur: asking Claude ({config.model}) to look into it. This takes minutes...")
     result = deep.ask(snapshot, compared, others, found, config)

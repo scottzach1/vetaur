@@ -191,6 +191,24 @@ class Deep(CliCase):
         self.assertEqual(code, 1)
         self.assertIn("from your deep review", output)
 
+    def test_a_second_name_for_a_commit_is_remembered(self) -> None:
+        raw = "https://raw.githubusercontent.com/o/r/v2/a.c"
+        self.package(f"git+{URL}.git\n\tsource = {raw}", 3)
+        self.assertEqual(self.run_cli("deep", "demo")[0], 0)
+        self.commit("other", "b.c", "int c;\n")
+        self.git("tag", "-f", "v2", where=self.source)
+        self.assertIn("ASK   tag-moved", self.run_cli("deep", "demo")[1])
+
+    def test_a_branch_that_lost_its_history_is_asked_about(self) -> None:
+        self.package(f"git+{URL}.git", 3)
+        self.run_cli("deep", "demo")
+        record = json.loads(self.record.read_text())
+        record["commits"] = dict.fromkeys(record["commits"], "f" * 40)
+        self.record.write_text(json.dumps(record))
+        code, output = self.run_cli("deep", "demo")
+        self.assertEqual(code, 1)
+        self.assertIn("ASK   version-gone", output)
+
     def test_two_versions_of_one_source(self) -> None:
         self.package(f"git+{URL}.git#tag=v2\n\tsource = git+{URL}.git#tag=v1", 3)
         code, output = self.run_cli("deep", "demo")

@@ -239,7 +239,8 @@ Nothing from the source is run, and Claude has no other tools, files or network.
 - **It can only add concerns.** It never approves a package. If it finds something, vetaur
   asks about it when paru builds exactly that version.
 - **It checks downloads against Git.** Files that are only in the release archive, as in
-  the xz backdoor, are listed and read first.
+  the xz backdoor, are listed and read first. Some projects add generated files to every
+  release, so vetaur asks about those each time.
 - **It says what it did not read.** Large updates do not fit in one review.
 - **It needs source in Git**, or an archive from GitHub, GitLab or Codeberg. It cannot
   review programs that are only published ready-built, such as Chrome or Spotify. For a

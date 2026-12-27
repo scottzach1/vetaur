@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from vetaur import facts, reviewer, state, tools, upstream
 from vetaur.config import Config, own_directory
+from vetaur.facts import Source
 from vetaur.model import (
     Entry,
     Finding,
@@ -136,11 +137,11 @@ class Record:
 class Compared(NamedTuple):
     """One source, and the versions that were compared."""
 
-    upstream: Upstream
+    versions: list[Upstream]  # Usually one. Others stand for the same commit.
     part: Part
     since: str
-    gone: str  # The version to compare with, if it does not exist any more.
-    archives: list[tuple[Upstream, Archive]]
+    gone: list[str]  # Versions to compare with that do not exist any more.
+    archives: list[tuple[Source, Archive]]
 
 
 @dataclass(frozen=True)
@@ -179,7 +180,7 @@ def compare(
     approved = state.load(snapshot.pkgbase).approved if snapshot.is_aur else None
     result: dict[tuple[str, str], Compared] = {}
     for one in found:
-        since, ref, gone = "", None, ""
+        since, ref, gone = "", None, list[str]()
         if not one.moves:
             since, ref = _version_before(
                 one, found, directory, approved.snapshot if approved else None
@@ -187,17 +188,21 @@ def compare(
         repository, commits = upstream.fetch(one, cache, *([ref] if ref else []))
         new = commits[one.ref]
         archive = upstream.compare(one.archive, repository, new, work) if one.archive else None
-        if (one.url, new) in result:
-            # The same version in another form, such as a second download.
-            if archive:
-                result[one.url, new].archives.append((one, archive))
-            continue
+        archives = [(one.archive, archive)] if one.archive and archive else []
         old = commits.get(ref) if ref else None
         if ref and not old:
-            gone = f"{ref}, of {since}"
+            gone.append(f"{ref}, of {since}")
+        if (one.url, new) in result:
+            # The same version in another form, such as a second download.
+            same = result[one.url, new]
+            same.versions.append(one)
+            same.gone.extend(gone)
+            same.archives.extend(archives)
+            continue
         last = record.commits.get(_key(one)) if record else None
         if one.moves:
-            since, old = _commit_before(one, repository, new, snapshot, record)
+            since, old, lost = _commit_before(one, repository, new, snapshot, record)
+            gone += [lost] if lost else []
         elif last and last != new and repository.has(last):
             since, old = "what had this name in your last deep review", last
         if old is None:
@@ -205,8 +210,9 @@ def compare(
             with contextlib.suppress(UpstreamError):
                 old = repository.resolve(f"{new}~{BACK}")
         since = since if old else "nothing, so all of it is new"
-        archives = [(one, archive)] if archive else []
-        result[one.url, new] = Compared(one, Part(repository, old, new, {}), since, gone, archives)
+        result[one.url, new] = Compared(
+            [one], Part(repository, old, new, {}), since, gone, archives
+        )
     for _, part, _, _, archives in result.values():
         changes = {visible_name(c.path): c for c in part.repository.changes(part.old, part.new)}
         for number, (_, archive) in enumerate(archives, 1):
@@ -242,27 +248,34 @@ def _version_before(
 
 def _commit_before(
     one: Upstream, repository: Repository, new: str, snapshot: Snapshot, record: Record | None
-) -> tuple[str, str | None]:
-    """Return the commit last reviewed, or the one that is installed."""
+) -> tuple[str, str | None, str]:
+    """Return the commit last reviewed, or the one that is installed, or which is lost."""
+    lost = ""
     last = record.commits.get(_key(one)) if record else None
-    if last and last != new and repository.has(last):
-        return "your last deep review", last
+    if last and last != new:
+        if repository.has(last):
+            return "your last deep review", last, ""
+        lost = f"{last}, of your last deep review"
     # Such as 1.2.r34.g15f9b99, the usual way to name a version from Git.
     installed = facts.installed_pkgbases().get(snapshot.pkgbase, "")
-    if match := re.search(r"[.+_]g?([0-9a-f]{7,40})(?:-[\d.]+)?$", installed):
-        with contextlib.suppress(UpstreamError):
-            if (commit := repository.resolve(match[1])) != new:
-                return f"{visible_name(installed)}, which is installed", commit
-    return "", None
+    if match := re.search(r"[.+_](g?)([0-9a-f]{7,40})(?:-[\d.]+)?$", installed):
+        what = f"{visible_name(installed)}, which is installed"
+        try:
+            if (commit := repository.resolve(match[2])) != new:
+                return what, commit, lost
+        except UpstreamError:
+            # Without the g it may only be a number.
+            lost = lost or (what if match[1] else "")
+    return "", None, lost
 
 
 def find_facts(compared: list[Compared], record: Record | None) -> tuple[Finding, ...]:
     """Check what needs no judgement."""
     keys: list[tuple[str, str]] = []
-    for one, part, _, gone, archives in compared:
+    for versions, part, _, gone, archives in compared:
         repository, old, new, changes = part.repository, part.old, part.new, part.changes
         for source, archive in archives:
-            name = visible_name(source.archive.name) if source.archive else ""
+            name = visible_name(source.name)
             if archive.checksum is False:
                 keys.append(("archive-checksum", name))
             if not archive.is_source:
@@ -271,9 +284,8 @@ def find_facts(compared: list[Compared], record: Record | None) -> tuple[Finding
                 keys.append(("archive-differs", f"{archive.left_out} files not listed here"))
             keys += (("archive-lacks", visible_name(path)) for path in archive.missing)
         keys += (("archive-differs", p) for p, c in changes.items() if c.status == "X")
-        if gone:
-            keys.append(("version-gone", visible_name(gone)))
-        for version in (one, *(s for s, _ in archives if s.ref != one.ref)):
+        keys += (("version-gone", visible_name(text)) for text in gone)
+        for version in versions:
             last = record.commits.get(_key(version), new) if record else new
             if last != new and not version.moves:
                 keys.append(("tag-moved", f"{version.ref}: {last} -> {new}"))
@@ -357,7 +369,8 @@ def build_prompt(
     ]
     given: set[tuple[int, str]] = set()
     left, misses = INLINE, 0
-    for number, (one, part, since, _, _) in enumerate(compared, 1):
+    for number, (versions, part, since, _, _) in enumerate(compared, 1):
+        one = versions[0]
         commits = part.repository.commits(part.old, part.new, limit=MAX_COMMITS + 1)
         lines = [tools.line(c) for c in commits[:MAX_COMMITS]]
         if len(commits) > MAX_COMMITS:
@@ -418,7 +431,7 @@ def save(snapshot: Snapshot, result: Result, record: Record | None) -> None:
     """Remember what was found, for the hook and for the next deep review."""
     commits = dict(record.commits) if record else {}
     for item in result.compared:
-        for one in (item.upstream, *(source for source, _ in item.archives)):
+        for one in item.versions:
             commits[_key(one)] = item.part.new
     findings = (*result.facts, *result.review.findings)
     now = datetime.now(UTC).isoformat(timespec="seconds")

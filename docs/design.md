@@ -287,12 +287,12 @@ other servers.
   with the last deep review, or with the commit named in the installed version. If there
   is neither, with 50 commits before, or with nothing if there are fewer. A tag that
   moved is compared with the commit it had in the last deep review.
-- **Archives:** each file is hashed as Git would, and compared with the tag. Git fills in
-  `$Format:...$` when it makes an archive, so there the text must be exactly what Git
-  gives for that commit. Only shortened hashes, tag and branch names can depend on where
-  the archive was made, and must look like such names. A release with none of the usual
-  build files at its top, and under a tenth of the files in Git, is a ready-built program
-  and is not compared.
+- **Archives:** each file is hashed as Git would, and compared with the tag. Git changes
+  some files when it makes an archive: line ends, if `.gitattributes` says so, and
+  `$Format:...$`. There the text must be exactly what Git gives for that commit. Only
+  shortened hashes, tag and branch names can depend on where the archive was made, and
+  must look like such names. A release with none of the usual build files at its top, and
+  under a tenth of the files in Git, is a ready-built program and is not compared.
 - **Facts:** these ask: `archive-differs`, `archive-checksum`, `tag-moved`, `version-gone`
   (nothing to compare with any more), `build-unreadable` (a build file that is binary or
   too large) and `incomplete`. These are notes: new committers, other binary files, other

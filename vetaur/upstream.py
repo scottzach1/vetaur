@@ -50,7 +50,7 @@ REMOTE = (
 REPOSITORY = re.compile(r"https://[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?(?:/[A-Za-z0-9._~+-]+)+/?")
 REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+/@~=-]*")
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-KINDS = r"\.(?:tar\.\w+|tgz|tar|zip)"
+KINDS = r"\.(?:tar\.\w+|t[gx]z|tbz2?|tzst|tar|zip|crate)"
 # Where forges serve the files of a version, and which part names the version.
 ARCHIVES = (
     re.compile(
@@ -92,15 +92,22 @@ BUILD = re.compile(
     r"|pyproject\.toml|package\.json|cargo\.toml|go\.mod|justfile|autogen\.sh)"
 )
 
-# What Git writes for the parts of `$Format:...$` that depend on where the archive is made.
-NAMES = rb"(?:HEAD -> )?(?:tag: )?[\w./+-]+(?:, (?:tag: )?[\w./+-]+)*"
+# What Git may write for `$Format:...$`. These depend on where the archive is made. They
+# never give back what they matched, so that no text can make this slow.
+REFS = rb"(?:tag: )?[\w./+@=-]++"
+NAMES = rb"(?:HEAD -> )?" + REFS + rb"(?:, " + REFS + rb")*+"
+HASH = rb"[0-9a-f]{4,64}+"
 FILLED = {
-    "%d": rb"(?: \(" + NAMES + rb"\))?",
-    "%D": rb"(?:" + NAMES + rb")?",
-    **dict.fromkeys(("%h", "%t", "%p"), rb"[0-9a-f]{4,64}(?: [0-9a-f]{4,64})*"),
-    "%(describe": rb"[\w./+-]*",
+    "%d": rb"(?: \(" + NAMES + rb"\))?+",
+    "%D": rb"(?:" + NAMES + rb")?+",
+    **dict.fromkeys(("%h", "%t"), HASH),
+    "%p": rb"(?:" + HASH + rb"(?: " + HASH + rb")*+)?+",
+    "%(describe": rb"[\w./+@=-]*+",
 }
-VARYING = re.compile(r"(%[dDhtp]|%\(describe[^)]*\))")
+# These are the same everywhere. Others are not known here, and some would start programs.
+EXACT = ("%H", "%T", "%P", "%s", *(f"%{who}{what}" for who in "ac" for what in "nedDiIst"))
+PLACEHOLDER = re.compile(r"(%\(describe[^)]*\)|%[ac]?[A-Za-z])")
+MAX_FILLED = 100
 
 
 class UpstreamError(NotReviewedError):
@@ -132,7 +139,7 @@ class Change(NamedTuple):
     @property
     def module(self) -> bool:
         """Tell whether it is another repository, of which only the commit is known."""
-        return MODULE in (self.mode_old, self.mode_new)
+        return self.mode_new == MODULE or (self.mode_old == MODULE and self.status == "D")
 
     @property
     def is_other_kind(self) -> bool:
@@ -223,6 +230,8 @@ class Repository:
             head += f"renamed from {visible_name(change.before)}\n"
         if change.status not in "AD" and change.mode_old != change.mode_new:
             head += f"mode {change.mode_old} -> {change.mode_new}\n"
+        elif change.status == "A" and change.mode_new == LINK:
+            head += "a symbolic link to:\n"
         if change.module:
             text = f"another repository, which was not reviewed: {change.old} -> {change.new}\n"
             return head + text, False
@@ -307,11 +316,13 @@ def find(entries: tuple[Entry, ...]) -> tuple[list[Upstream], list[str]]:
     found: dict[tuple[str, str, str], Upstream] = {}
     others: list[str] = []
     used = [s for s in sources(entries) if s.arch in ("", os.uname().machine)]
-    urls = {source.url for source in used}
+    files = {(source.name, source.url) for source in used}
     for source in used:
         end = next((s for s in SIGNATURES if source.url.endswith(s)), "")
-        if end and source.url.removesuffix(end) in urls:
-            continue  # makepkg only checks with it.
+        if end and source.name.endswith(end):
+            signed = (source.name.removesuffix(end), source.url.removesuffix(end))
+            if signed in files:
+                continue  # makepkg only checks with it.
         one = None if end else parse(source)
         if one is None:
             others.append(visible_name(source.url))
@@ -405,6 +416,8 @@ def fetch(upstream: Upstream, cache: Path, *more: str) -> tuple[Repository, dict
 
 def compare(source: Source, repository: Repository, commit: str, work: Path) -> Archive:
     """Download an archive, and compare it with a commit."""
+    if _is_release(source) and not re.search(rf"{KINDS}$", source.url.partition("#")[0]):
+        return Archive(None, is_source=False)  # Such as an AppImage.
     path = work / "archive"
     checksum = _download(source, path)
     known = {p: f for p, f in repository.files(commit).items() if f[0] != MODULE}
@@ -429,7 +442,7 @@ def compare(source: Source, repository: Repository, commit: str, work: Path) -> 
         for inside, link, data in _contents(path, first):
             name = odd[inside]
             mode, expected = known.get(name, ("000000", "0" * 40))
-            if name in known and not link and _is_filled_in(repository, commit, name, data):
+            if name in known and not link and _is_converted(repository, commit, name, data):
                 same += 1
                 continue
             blob = repository.git("hash-object", "-w", "--stdin", data=data).decode().strip()
@@ -458,10 +471,15 @@ def _strip(members: Iterable[str], known: Container[str]) -> dict[str, str]:
     fits = Counter(n.partition("/")[0] for n in members if n.partition("/")[2] in known)
     tops = {name.partition("/")[0] for name in members if "/" in name}
     top = max(sorted(tops), key=lambda t: fits[t], default="")
-    if sum(name in known for name in members) >= fits[top] and (fits[top] or len(tops) != 1):
+    direct = sum(name in known for name in members)
+    if direct >= fits[top] and (direct or len(tops) != 1):
         return {name: name for name in members}
     inside = f"{top}/"
     return {n: n.removeprefix(inside) if n.startswith(inside) else f"../{n}" for n in members}
+
+
+def _is_release(source: Source) -> bool:
+    return any(pattern.fullmatch(source.url.partition("#")[0]) for pattern in RELEASES)
 
 
 def _is_source(source: Source, names: set[str], known: Collection[str]) -> bool:
@@ -469,34 +487,52 @@ def _is_source(source: Source, names: set[str], known: Collection[str]) -> bool:
 
     Only a release can have other files than those that the forge packs up itself.
     """
-    if not any(pattern.fullmatch(source.url.partition("#")[0]) for pattern in RELEASES):
+    if not _is_release(source):
         return True
     shared = sum(name in known for name in names)
     return shared * 10 >= len(known) or any(BUILD.fullmatch(name.lower()) for name in names)
 
 
-def _is_filled_in(repository: Repository, commit: str, name: str, data: bytes) -> bool:
-    """Tell whether only `$Format:...$` differs, which Git fills in when it makes an archive."""
-    wanted = repository.git("check-attr", "-z", f"--source={commit}", "export-subst", "--", name)
-    if wanted.split(b"\0")[2:3] != [b"set"]:
-        return False
+def _is_converted(repository: Repository, commit: str, name: str, data: bytes) -> bool:
+    """Tell whether only that differs which Git itself changes when it makes an archive."""
+    source = ("check-attr", "-z", f"--source={commit}", "export-subst", "eol", "--", name)
+    fields = repository.git(*source).split(b"\0")
     blob = repository.files(commit)[name][1]
+    text = repository.blobs([blob])[blob] or b""
+    if fields[5:6] == [b"crlf"] and data.count(b"\n") == data.count(b"\r\n"):
+        data, text = data.replace(b"\r\n", b"\n"), text.replace(b"\r\n", b"\n")
+        if data == text:
+            return True
+    return fields[2:3] == [b"set"] and _is_filled_in(repository, commit, text, data)
+
+
+def _is_filled_in(repository: Repository, commit: str, text: bytes, data: bytes) -> bool:
+    """Tell whether only `$Format:...$` differs."""
+    parts = re.split(rb"\$Format:([^$\n]*)\$", text)
+    if not 1 < len(parts) <= 2 * MAX_FILLED + 1:
+        return False
+    form = f"--format=tformat:{'%x00'.join(EXACT)}"
+    values = repository.git("log", "-n1", "--no-color", form, commit, "--").removesuffix(b"\n")
+    exact: dict[str, bytes] = dict(zip(EXACT, values.split(b"\0"), strict=True))
     pattern = b""
-    parts = re.split(rb"\$Format:([^$\n]*)\$", repository.blobs([blob])[blob] or b"")
     for index, part in enumerate(parts):
         if index % 2 == 0:
             pattern += re.escape(part)
             continue
-        for place, text in enumerate(VARYING.split(os.fsdecode(part))):
-            if place % 2:
-                pattern += FILLED["%(describe" if text.startswith("%(") else text]
-            elif "%G" in text:
-                return False  # Git would start another program to check a signature.
-            elif text:
-                form = f"--format=tformat:{text}"
-                exact = repository.git("log", "-n1", "--no-color", form, commit, "--")
-                pattern += re.escape(exact.removesuffix(b"\n"))
-    return len(parts) > 1 and re.fullmatch(pattern, data) is not None
+        for place, piece in enumerate(PLACEHOLDER.split(os.fsdecode(part))):
+            if place % 2 == 0:
+                if "%" in piece:
+                    return False
+                pattern += re.escape(os.fsencode(piece))
+            elif piece in exact:
+                pattern += re.escape(exact[piece])
+            elif (kind := "%(describe" if piece.startswith("%(") else piece) in FILLED:
+                # Git fills in only the first %(describe) of an archive.
+                kept = re.escape(os.fsencode(piece)) + b"|" if kind == "%(describe" else b""
+                pattern += b"(?:" + kept + FILLED[kind] + b")"
+            else:
+                return False
+    return re.fullmatch(pattern, data) is not None
 
 
 def _opener() -> urllib.request.OpenerDirector:
@@ -552,7 +588,8 @@ def _members(path: Path) -> Iterator[tuple[str, bool, int, IO[bytes] | bytes]]:
             raise ValueError("it takes too long to unpack")
 
     with path.open("rb") as start:
-        is_zip = start.read(2) == b"PK"  # A tar file can have a zip file at its end.
+        # Not by its end, as a tar file can have a zip file there.
+        is_zip = start.read(4) in (b"PK\3\4", b"PK\5\6")
     if is_zip:
         with zipfile.ZipFile(path) as archive:
             for info in archive.infolist():
