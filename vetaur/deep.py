@@ -27,6 +27,7 @@ from vetaur.model import (
     as_dict,
     as_object,
     as_str,
+    decide,
     load_json,
 )
 from vetaur.package import AUR, PKGBASE, older_srcinfo, srcinfo
@@ -41,11 +42,22 @@ ALLOWANCE = 400_000  # and how much more it can ask for.
 MAX_COMMITS, MAX_CHANGES = 300, 1500
 BACK = 50  # Commits to look at if there is no older version to compare with.
 SHOWN = 10
+MISSES = 200  # How many changes that do not fit are tried, as each takes a moment.
 
 RULES: dict[str, tuple[Level, str]] = {
     "archive-differs": (Level.ASK, "The download has files that are not in Git like this."),
     "archive-checksum": (Level.ASK, "The download is not the file that the package names."),
     "tag-moved": (Level.ASK, "The same version was another commit in your last deep review."),
+    "version-gone": (
+        Level.ASK,
+        "The source no longer has the version to compare with, so changes may be missing here.",
+    ),
+    "build-unreadable": (
+        Level.ASK,
+        "These may run while it is built, but are binary or too large to review.",
+    ),
+    "incomplete": (Level.ASK, "Claude says that something kept it from doing this review."),
+    "archive-lacks": (Level.NOTE, "The download leaves out files that are in Git."),
     "new-committers": (Level.NOTE, "They have no commits before this."),
     "history-changed": (Level.NOTE, "The old version is not part of the new one's history."),
     "binary-in-source": (Level.NOTE, "Nobody can review these by reading them."),
@@ -56,24 +68,6 @@ RULES: dict[str, tuple[Level, str]] = {
     ),
 }
 
-# What to read first. An update is often too large to read all of it.
-FIRST = (
-    re.compile(
-        r"(^|/)(configure[^/]*|cmakelists\.txt|(gnu)?makefile[^/]*|meson[^/]*|build\.rs|setup\.(py|cfg)"
-        r"|pyproject\.toml|package\.json|cargo\.toml|go\.mod|justfile|autogen[^/]*|bootstrap[^/]*"
-        r"|\.gitattributes|\.gitmodules|build(\.bazel)?|pkgbuild)$"
-        r"|\.(sh|bash|m4|ac|am|mk|cmake|gradle|kts|install|hook|service|in)$|(^|/)\.cargo/"
-    ),
-    None,  # Everything else, which is mostly code.
-    re.compile(r"(^|/)(tests?|testdata|examples?|benches|benchmarks?)/|_test\.\w+$|\.test\.\w+$"),
-    re.compile(
-        r"(^|/)(cargo\.lock|go\.sum|[^/]*lock\.(json|yaml)|yarn\.lock|poetry\.lock|uv\.lock)$"
-    ),
-    re.compile(
-        r"\.(md|rst|txt|po|pot|ts|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|otf|css|scss|adoc|html|1)$"
-        r"|(^|/)(docs?|po|locales?|i18n|\.github)/"
-    ),
-)
 PICTURES = re.compile(r"\.(png|jpe?g|gif|webp|ico|icns|woff2?|ttf|otf|gresource|mo)$")
 
 SYSTEM = """\
@@ -133,8 +127,8 @@ class Record:
     commits: dict[str, str]
     findings: tuple[Finding, ...]
 
-    def concerns(self, snapshot: Snapshot) -> tuple[Finding, ...]:
-        if self.accepted or self.digest != snapshot.digest:
+    def concerns(self, digest: str) -> tuple[Finding, ...]:
+        if self.accepted or self.digest != digest:
             return ()
         return tuple(f for f in self.findings if f.level > Level.NOTE)
 
@@ -145,7 +139,8 @@ class Compared(NamedTuple):
     upstream: Upstream
     part: Part
     since: str
-    archive: Archive | None
+    gone: str  # The version to compare with, if it does not exist any more.
+    archives: list[tuple[Upstream, Archive]]
 
 
 @dataclass(frozen=True)
@@ -160,7 +155,7 @@ class Result:
 
     @property
     def level(self) -> Level:
-        return max([Level.NOTE, *(f.level for f in (*self.facts, *self.review.findings))])
+        return decide(self.facts, self.review)
 
 
 def clone(name: str, work: Path) -> Path:
@@ -182,40 +177,47 @@ def compare(
     found, others = upstream.find(snapshot.entries)
     cache = own_directory("XDG_CACHE_HOME", ".cache")
     approved = state.load(snapshot.pkgbase).approved if snapshot.is_aur else None
-    result: list[Compared] = []
+    result: dict[tuple[str, str], Compared] = {}
     for one in found:
-        since, ref = "", None
+        since, ref, gone = "", None, ""
         if not one.moves:
-            since, ref = _version_before(one, directory, approved.snapshot if approved else None)
+            since, ref = _version_before(
+                one, found, directory, approved.snapshot if approved else None
+            )
         repository, commits = upstream.fetch(one, cache, *([ref] if ref else []))
         new = commits[one.ref]
+        archive = upstream.compare(one.archive, repository, new, work) if one.archive else None
+        if (one.url, new) in result:
+            # The same version in another form, such as a second download.
+            if archive:
+                result[one.url, new].archives.append((one, archive))
+            continue
         old = commits.get(ref) if ref else None
+        if ref and not old:
+            gone = f"{ref}, of {since}"
+        last = record.commits.get(_key(one)) if record else None
         if one.moves:
             since, old = _commit_before(one, repository, new, snapshot, record)
+        elif last and last != new and repository.has(last):
+            since, old = "what had this name in your last deep review", last
         if old is None:
             since = f"{BACK} commits before it"
             with contextlib.suppress(UpstreamError):
                 old = repository.resolve(f"{new}~{BACK}")
-        changes = {visible_name(c.path): c for c in repository.changes(old, new)}
-        archive = None
-        if one.archive:
-            archive = upstream.compare(one.archive, repository, new, work)
-            if archive.is_source:
-                known = repository.files(new)
-                for path, blob in (*archive.changed.items(), *archive.added.items()):
-                    before = known[path][1] if path in known else "0" * 40
-                    change = Change(path, "X", before, blob, path)
-                    changes[f"(download) {visible_name(path)}"] = change
-        ordered = dict(sorted(changes.items(), key=lambda item: (rank(item[1]), item[0])))
-        part = Part(repository, old, new, ordered)
-        result.append(
-            Compared(one, part, since if old else "nothing, so all of it is new", archive)
-        )
-    return result, others
+        since = since if old else "nothing, so all of it is new"
+        archives = [(one, archive)] if archive else []
+        result[one.url, new] = Compared(one, Part(repository, old, new, {}), since, gone, archives)
+    for _, part, _, _, archives in result.values():
+        changes = {visible_name(c.path): c for c in part.repository.changes(part.old, part.new)}
+        for number, (_, archive) in enumerate(archives, 1):
+            word = "download" if number == 1 else f"download {number}"
+            changes |= {f"({word}) {visible_name(c.path)}": c for c in archive.changes}
+        part.changes.update(sorted(changes.items(), key=lambda item: (_rank(item[1]), item[0])))
+    return list(result.values()), others
 
 
 def _version_before(
-    one: Upstream, directory: Path, approved: Snapshot | None
+    one: Upstream, found: list[Upstream], directory: Path, approved: Snapshot | None
 ) -> tuple[str, str | None]:
     """Return the last version of the package that used another version of this source."""
 
@@ -225,10 +227,16 @@ def _version_before(
         for entries in older_srcinfo(directory):
             yield "the version before", entries
 
+    now = {other.ref for other in found if other.url == one.url}
     for what, entries in older():
-        for other in upstream.find(entries)[0]:
-            if other.url == one.url and other.ref != one.ref and not other.moves:
-                return f"{_version(entries)}, {what}", other.ref
+        before = [u for u in upstream.find(entries)[0] if u.url == one.url and not u.moves]
+        if one.ref in {other.ref for other in before}:
+            continue  # Only other sources changed then.
+        # A package can use one repository in more than one version.
+        options = [other for other in before if other.ref not in now]
+        options.sort(key=lambda other: bool(other.archive) != bool(one.archive))
+        if options:
+            return f"{_version(entries)}, {what}", options[0].ref
     return "", None
 
 
@@ -251,31 +259,35 @@ def _commit_before(
 def find_facts(compared: list[Compared], record: Record | None) -> tuple[Finding, ...]:
     """Check what needs no judgement."""
     keys: list[tuple[str, str]] = []
-    for one, part, _, archive in compared:
+    for one, part, _, gone, archives in compared:
         repository, old, new, changes = part.repository, part.old, part.new, part.changes
-        if archive:
-            name = visible_name(one.archive.name) if one.archive else ""
+        for source, archive in archives:
+            name = visible_name(source.archive.name) if source.archive else ""
             if archive.checksum is False:
                 keys.append(("archive-checksum", name))
             if not archive.is_source:
                 keys.append(("prebuilt", name))
-            keys += (("archive-differs", p) for p, c in changes.items() if c.status == "X")
-            if archive.is_source and archive.left_out:
-                keys.append(("archive-differs", f"and {archive.left_out} more"))
-        if record and not one.moves and record.commits.get(_key(one), new) != new:
-            keys.append(("tag-moved", f"{one.ref}: {record.commits[_key(one)]} -> {new}"))
+            if archive.left_out:
+                keys.append(("archive-differs", f"{archive.left_out} files not listed here"))
+            keys += (("archive-lacks", visible_name(path)) for path in archive.missing)
+        keys += (("archive-differs", p) for p, c in changes.items() if c.status == "X")
+        if gone:
+            keys.append(("version-gone", visible_name(gone)))
+        for version in (one, *(s for s, _ in archives if s.ref != one.ref)):
+            last = record.commits.get(_key(version), new) if record else new
+            if last != new and not version.moves:
+                keys.append(("tag-moved", f"{version.ref}: {last} -> {new}"))
         if old:
             keys += (("new-committers", person) for person in repository.newcomers(old, new))
             if not repository.is_ancestor(old, new):
                 keys.append(("history-changed", f"{old} -> {new}"))
-        data = repository.blobs(c.new for c in changes.values() if not c.module)
+        unreadable = repository.unreadable(c.new for c in changes.values() if not c.module)
         for path, change in changes.items():
-            content = data.get(change.new, b"")
             if change.module:
                 keys.append(("other-repository", path))
-            elif not PICTURES.search(path.lower()) and (
-                content is None or upstream.is_binary(content)
-            ):
+            elif change.new in unreadable and upstream.rank(change.path) == 0:
+                keys.append(("build-unreadable", path))
+            elif change.new in unreadable and not PICTURES.search(path.lower()):
                 keys.append(("binary-in-source", path))
     grouped: dict[str, list[str]] = {}
     for code, text in keys:
@@ -299,7 +311,8 @@ def ask(
     config: Config,
 ) -> Result:
     """Let Claude read the changes, and note which of them it has seen."""
-    prompt, given = build_prompt(snapshot, compared, others, found)
+    with upstream.limited_memory():
+        prompt, given = build_prompt(snapshot, compared, others, found)
     private = Path(f"/run/user/{os.getuid()}")
     parent = private if private.is_dir() else Path("/tmp")  # noqa: S108
     with tempfile.TemporaryDirectory(prefix="vetaur-", dir=parent) as directory:
@@ -315,6 +328,8 @@ def ask(
         output = reviewer.run(prompt, SYSTEM, config.model, config.effort, options, TIMEOUT)
         seen = given | tools.read_seen(job)
     review = reviewer.parse(output)
+    if not review.complete:
+        found = (*found, _fact("incomplete", []))
     everything = [(n, path) for n, c in enumerate(compared, 1) for path in c.part.changes]
     cost = as_dict(load_json(output)).get("total_cost_usd")
     return Result(
@@ -341,8 +356,8 @@ def build_prompt(
         reviewer.show_files(snapshot, section),
     ]
     given: set[tuple[int, str]] = set()
-    left = INLINE
-    for number, (one, part, since, _) in enumerate(compared, 1):
+    left, misses = INLINE, 0
+    for number, (one, part, since, _, _) in enumerate(compared, 1):
         commits = part.repository.commits(part.old, part.new, limit=MAX_COMMITS + 1)
         lines = [tools.line(c) for c in commits[:MAX_COMMITS]]
         if len(commits) > MAX_COMMITS:
@@ -355,24 +370,24 @@ def build_prompt(
             listed[MAX_CHANGES:] = [f"and {len(listed) - MAX_CHANGES} more"]
         parts.append(section(f"CHANGED FILES OF SOURCE {number}", "\n".join(listed) or "none"))
         for path in part.changes:
-            if left <= 0:
+            if left <= 0 or misses > MISSES:
                 break
-            text = part.text(path)
+            text, whole = part.text(path)
             # A large file waits, so that it cannot push out all the others.
-            if len(text) <= min(left, INLINE // 4):
-                parts.append(section(f"CHANGE IN SOURCE {number}: {path}", text))
+            if len(text) > min(left, INLINE // 4):
+                misses += 1
+                continue
+            parts.append(section(f"CHANGE IN SOURCE {number}: {path}", text))
+            left -= len(parts[-1])
+            if whole:
                 given.add((number, path))
-                left -= len(parts[-1])
     parts.append("\nChanges that are not shown above can be read with the read_change tool.\n")
     return "".join(parts), given
 
 
-def rank(change: Change) -> int:
-    """Say how early to look at a file. Lower is earlier."""
-    if change.status == "X" or change.module:
-        return 0
-    path = change.path.lower()
-    return next((i for i, p in enumerate(FIRST) if p and p.search(path)), 1)
+def _rank(change: Change) -> int:
+    """Say how early to look at a change. Lower is earlier."""
+    return 0 if change.status == "X" or change.module else upstream.rank(change.path)
 
 
 def load(pkgbase: str) -> Record | None:
@@ -402,7 +417,9 @@ def load(pkgbase: str) -> Record | None:
 def save(snapshot: Snapshot, result: Result, record: Record | None) -> None:
     """Remember what was found, for the hook and for the next deep review."""
     commits = dict(record.commits) if record else {}
-    commits |= {_key(c.upstream): c.part.new for c in result.compared}
+    for item in result.compared:
+        for one in (item.upstream, *(source for source, _ in item.archives)):
+            commits[_key(one)] = item.part.new
     findings = (*result.facts, *result.review.findings)
     now = datetime.now(UTC).isoformat(timespec="seconds")
     _write(snapshot.pkgbase, Record(snapshot.digest, now, False, commits, findings))

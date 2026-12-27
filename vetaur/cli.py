@@ -9,7 +9,19 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from vetaur import aur, deep, facts, journal, newcomer, reviewer, state, terminal, tools, version
+from vetaur import (
+    aur,
+    deep,
+    facts,
+    journal,
+    newcomer,
+    reviewer,
+    state,
+    terminal,
+    tools,
+    upstream,
+    version,
+)
 from vetaur.config import Config, ConfigError, load_config, own_directory
 from vetaur.diffs import diff
 from vetaur.journal import INFO, NOTICE, WARNING, record
@@ -269,7 +281,10 @@ def prepare(
         return Case(snapshot, State(), None, "", found)
     stored = state.load(snapshot.pkgbase)
     last = deep.load(snapshot.pkgbase)
-    concerns = last.concerns(snapshot) if last else ()
+    concerns = last.concerns(snapshot.digest) if last else ()
+    if last and not concerns and last.concerns(last.digest):
+        # Git can check files out with other line ends than those that it stores.
+        concerns = last.concerns(read_snapshot(directory, committed=True).digest)
     case = Case(snapshot, stored, None, "", (), concerns)
     if case.approved:
         return case  # No network and no writes for an unchanged package.
@@ -335,14 +350,16 @@ def review_source(target: str, config: Config) -> int:
         name = visible_name(snapshot.pkgbase)
         last = deep.load(snapshot.pkgbase) if snapshot.is_aur else None
         say(f"vetaur: fetching the source of {name}...")
-        compared, others = deep.compare(directory, snapshot, last, work)
+        with upstream.limited_memory():
+            compared, others = deep.compare(directory, snapshot, last, work)
     if not compared:
         say(f"{name}: nothing in its sources can be reviewed. They are not kept in Git:", YELLOW)
         for other in others:
             say(f"  {other}")
         return NOT_REVIEWED
-    found = deep.find_facts(compared, last)
-    for one, part, since, _ in compared:
+    with upstream.limited_memory():
+        found = deep.find_facts(compared, last)
+    for one, part, since, _, _ in compared:
         say(f"  {one.url} {one.ref}, compared with {since}: {len(part.changes)} changed files")
     say(f"vetaur: asking Claude ({config.model}) to look into it. This takes minutes...")
     result = deep.ask(snapshot, compared, others, found, config)

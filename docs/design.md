@@ -279,18 +279,25 @@ Anything else raises `ReviewError`, with no automatic retry or fallback.
 `vetaur deep` runs apart from the hook, because it takes longer, costs more and depends on
 other servers.
 
-- **Sources:** `git+https` addresses, and the archive and release addresses of GitHub,
-  GitLab and Codeberg, are read from `.SRCINFO`. Everything else is listed as not reviewed.
+- **Sources:** `git+https` addresses, archives from GitHub, GitLab and Codeberg, release
+  downloads from GitHub and Codeberg, and files from `raw.githubusercontent.com` are read
+  from `.SRCINFO`. Everything else is listed as not reviewed.
 - **What to compare with:** the last version of the source in the approved package, or
   else in the history of the AUR package. A source that follows a branch is compared
   with the last deep review, or with the commit named in the installed version. If there
-  is neither, with 50 commits before, or with nothing if there are fewer.
-- **Archives:** each file is hashed as Git would, and compared with the tag. Text that
-  Git fills in for `$Format:...$` is accepted if it cannot end a string. If less than
-  half of the files match, the download is a ready-built program and is not compared.
-- **Facts:** `archive-differs`, `archive-checksum` and `tag-moved` ask. New committers,
-  binary files, other repositories, a rewritten history and ready-built programs are
-  notes.
+  is neither, with 50 commits before, or with nothing if there are fewer. A tag that
+  moved is compared with the commit it had in the last deep review.
+- **Archives:** each file is hashed as Git would, and compared with the tag. Git fills in
+  `$Format:...$` when it makes an archive, so there the text must be exactly what Git
+  gives for that commit. Only shortened hashes, tag and branch names can depend on where
+  the archive was made, and must look like such names. A release with none of the usual
+  build files at its top, and under a tenth of the files in Git, is a ready-built program
+  and is not compared.
+- **Facts:** these ask: `archive-differs`, `archive-checksum`, `tag-moved`, `version-gone`
+  (nothing to compare with any more), `build-unreadable` (a build file that is binary or
+  too large) and `incomplete`. These are notes: new committers, other binary files, other
+  repositories, a rewritten history, files that the archive leaves out, and ready-built
+  programs.
 - **Prompt:** the changes in order of risk, up to 200,000 characters: what runs during the
   build, code, tests, lock files, then documentation. The tools give 400,000 more.
 - **Tools:** Claude Code starts `vetaur --tools DIR`, which speaks the Model Context

@@ -14,7 +14,15 @@ from typing import TextIO
 
 from vetaur.model import as_dict, as_list, as_str, load_json
 from vetaur.text import decode, visible, visible_name
-from vetaur.upstream import COMMIT, Change, Commit, Repository, UpstreamError, is_binary
+from vetaur.upstream import (
+    COMMIT,
+    Change,
+    Commit,
+    Repository,
+    UpstreamError,
+    is_binary,
+    limited_memory,
+)
 
 PAGE = 40_000
 MAX_MATCHES = 200
@@ -32,12 +40,10 @@ class Part:
     new: str
     changes: dict[str, Change]
 
-    def text(self, path: str) -> str:
-        """Return what changed in a file, or how it is new."""
-        change = self.changes[path]
-        if change.module:
-            return "Another repository. Its content is not here and was not reviewed.\n"
-        return visible(self.repository.diff(change))
+    def text(self, path: str) -> tuple[str, bool]:
+        """Return what changed in a file, and whether that is all of it."""
+        text, whole = self.repository.diff(self.changes[path])
+        return visible(text), whole
 
 
 def dump(parts: list[Part], allowance: int) -> str:
@@ -98,6 +104,8 @@ class Tools:
             result = tools[name](arguments)
         except (ValueError, UpstreamError) as error:
             result = f"That did not work: {error}"
+        except MemoryError:
+            result = "That did not work: it is too large"
         self.left -= len(result)
         return result
 
@@ -107,10 +115,11 @@ class Tools:
         if path not in part.changes:
             raise ValueError("no file with that path changed")
         page = _number(arguments, "page")
-        text, count = _page(part.text(path), page)
+        text, whole = part.text(path)
+        text, count = _page(text, page)
         read = self.pages.setdefault((number, path), set())
         read.add(page)
-        if len(read) == count:
+        if whole and len(read) == count:
             self.seen(number, path)
         return text
 
@@ -122,7 +131,10 @@ class Tools:
             if part.old is None:
                 raise ValueError("there is no old version")
             commit = part.old
-        mode, blob = part.repository.files(commit).get(path, ("", ""))
+        files = part.repository.files(commit)
+        # Claude only knows a strange name as it is shown.
+        name = path if path in files else next((p for p in files if visible_name(p) == path), "")
+        mode, blob = files.get(name, ("", ""))
         if not blob:
             raise ValueError("no such file in that version")
         if mode == "160000":
@@ -287,7 +299,7 @@ def answer(tools: Tools, message: dict[str, object]) -> dict[str, object] | None
 def serve(directory: Path, lines: TextIO = sys.stdin, out: TextIO = sys.stdout) -> None:
     """Answer until Claude Code closes the input. Note every change it has read in full."""
     parts, allowance = load((directory / "job").read_text())
-    with (directory / SEEN).open("a", buffering=1) as seen:
+    with limited_memory(), (directory / SEEN).open("a", buffering=1) as seen:
         tools = Tools(parts, allowance, lambda *key: print(json.dumps(key), file=seen))
         for text in lines:
             if reply := answer(tools, as_dict(load_json(text))):

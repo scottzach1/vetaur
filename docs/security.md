@@ -86,12 +86,13 @@ directory, so vetaur never runs Claude inside the package directory:
 
 - **The source is never checked out or run.** It is fetched into a bare Git repository
   below `~/.cache/vetaur`, and only read with Git commands that turn off external diff
-  programs. The source's `.gitattributes` cannot hide a change. Archives are read in
-  memory and are not unpacked to disk.
+  programs. The source's `.gitattributes` cannot hide a change. Archives are
+  downloaded to a temporary file, and read without unpacking them to disk.
 - **Only HTTPS.** Git gets `protocol.allow=never` with an exception for `https`, no
-  credential helper and no password prompt. Addresses and version names with unusual
+  credential helper and no password prompt. Archive downloads cannot be redirected to
+  anything but HTTPS either. Addresses and version names with unusual
   characters are refused. One file from Git is limited to 2 GiB, an archive to 512 MiB,
-  and to 2 GiB unpacked.
+  and to 2 GiB unpacked. vetaur itself may use 4 GiB of memory.
 - **Claude has six tools, all vetaur's own:** read a change or a file, list files, search,
   and show the log or a commit. They read from that Git repository and nothing else, so
   Claude cannot read your files, run commands or reach the network. Text from the source
@@ -101,8 +102,9 @@ directory, so vetaur never runs Claude inside the package directory:
   too.
 - **The result can only add concerns.** They are stored for the exact package files, and
   the hook asks about them until you accept them. A deep review without concerns changes
-  nothing.
+  nothing. One that Claude calls incomplete counts as a concern.
 - **vetaur itself counts what was read.** It does not rely on what Claude says it read.
+  Binary files, files over 1 MiB and other repositories never count as read.
 
 ### Terminal, state, and log safety
 
@@ -126,7 +128,7 @@ directory, so vetaur never runs Claude inside the package directory:
 
 ## What is sent where
 
-Outside the package repository, vetaur reads only its own config and state files,
+Outside the package repository, vetaur reads only its own config, state and cache files,
 pacman's local database (`/var/lib/pacman/local`), and — for a new package in hook mode
 — the committed `.SRCINFO` of other clones in paru's cache. Of that, only
 this reaches Claude: from state, the findings you accepted, the time of the approval,
@@ -173,7 +175,8 @@ Network requests:
   a careful backdoor can pass. It covers what changed since the version before, not what
   was already there. Dependencies that are downloaded during the build, submodules and
   ready-built programs are not covered. For a `-git` package, the build may use a newer
-  commit than the one that was reviewed.
+  commit than the one that was reviewed. An archive could also be made so that makepkg
+  unpacks something else from it than vetaur reads.
 - **GitHub serves fork commits under the original repository URL.** A source pinned to a
   commit on GitHub keeps the original owner even if the commit came from a fork.
 - **The model can make mistakes or be persuaded.** Automatic checks narrow what can slip

@@ -57,6 +57,16 @@ class Reading(UpstreamCase):
         for bad in ("HEAD", "--output=x", "-", ""):
             self.assertIn("did not work", self.call("show_commit", commit=bad))
 
+    def test_a_strange_name_can_be_read_as_it_is_shown(self) -> None:
+        self.write("a\tb", b"curl\n")
+        self.release()
+        repository, _, new = self.fetch()
+        self.part = Part(repository, None, new, {})
+        self.tools = self.make(1000)
+        name = self.call("list_files", start="a\t")
+        self.assertEqual(name, "a<U+0009>b")
+        self.assertEqual(self.call("read_file", path=name), "curl\n")
+
     def test_nothing_outside_the_source_can_be_read(self) -> None:
         for path in ("/etc/passwd", "../demo/a", "/proc/self/environ", ".git/config"):
             self.assertIn("no such file", self.call("read_file", path=path))

@@ -245,9 +245,9 @@ Nothing from the source is run, and Claude has no other tools, files or network.
   review programs that are only published ready-built, such as Chrome or Spotify. For a
   package that installs a ready-built program from a project with public source, it
   reviews the source, but cannot tell whether the program was built from it.
-- **It costs more.** In one run each, paru 2.2.1 (61 changed files) took 26 seconds with a
-  reported cost of $1.28, and trayscale 0.22.0 (159 changed files, 53 of them read in
-  full) took 36 seconds and $2.65. One run stops at $5.
+- **It costs more.** paru 2.2.1 (61 changed files) took about 25 seconds, with a reported
+  cost of $1.28 in one run and $1.52 in another. trayscale 0.22.0 (159 changed files, 53
+  of them read in full) took 36 seconds and $2.65 in one run. A run stops at $5.
 
 In one test each, it blocked three attacks added to paru's real changes: a build script
 that ran a hidden command, an unrelated dependency, and a script that sent SSH keys away

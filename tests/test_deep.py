@@ -1,11 +1,10 @@
 import json
-import re
 
 from tests.cli_case import CliCase
 from tests.test_upstream import URL
 from vetaur import deep
 from vetaur.model import Level
-from vetaur.upstream import Change
+from vetaur.upstream import Change, rank
 
 # Stands in for Claude, and uses the tools as Claude Code would.
 CLAUDE = """#!/usr/bin/python3 -I
@@ -92,6 +91,7 @@ class Deep(CliCase):
         args = json.loads(self.calls.read_text())
         self.assertEqual(args[args.index("--tools") + 1], "")
         self.assertEqual(args[args.index("--allowedTools") + 1], "mcp__source")
+        self.assertNotIn("--safe-mode", args, "it would turn our tools off")
         for flag in ("--restricted", "--strict-mcp-config", "--max-budget-usd"):
             self.assertIn(flag, args)
         self.assertIn("+all:", (self.temp / "tools").read_text())
@@ -150,6 +150,53 @@ class Deep(CliCase):
         self.assertEqual(code, 1)
         self.assertIn("ASK   tag-moved", output)
 
+        self.assertIn("compared with what had this name in your last deep review: 1 ch", output)
+
+    def test_a_version_that_is_gone_is_asked_about(self) -> None:
+        self.git("tag", "-d", "v1", where=self.source)
+        code, output = self.run_cli("deep", "demo")
+        self.assertEqual(code, 1)
+        self.assertIn("ASK   version-gone", output)
+
+    def test_a_build_file_that_cannot_be_read_is_asked_about(self) -> None:
+        self.commit("three", "configure", "x" * 1_100_000)
+        self.git("tag", "-f", "v2", where=self.source)
+        code, output = self.run_cli("deep", "demo")
+        self.assertEqual(code, 1)
+        self.assertIn("ASK   build-unreadable", output)
+        self.assertIn("all changes in 1 of 2 changed files", output)
+
+    def test_an_incomplete_review_is_asked_about(self) -> None:
+        reply = self.temp / "reply"
+        good = reply.read_text()
+        reply.write_text(good.replace('"complete": true', '"complete": false'))
+        code, output = self.run_cli("deep", "demo")
+        self.assertEqual(code, 1, output)
+        reply.write_text(good)
+        code, output = self.run_cli(typed=("\n",))
+        self.assertEqual(code, 1)
+        self.assertIn("ASK   incomplete", output)
+
+    def test_other_line_ends_do_not_lose_what_was_found(self) -> None:
+        self.write(".gitattributes", b"* text=auto eol=crlf\n")
+        self.git("commit", "-q", "-m", "attributes")
+        self.answer_deep("block")
+        self.run_cli("deep", "demo")
+        self.answer_deep()
+        for path in ("PKGBUILD", ".SRCINFO"):
+            (self.dir / path).unlink()
+        self.git("checkout", "--", ".")
+        self.assertIn(b"\r\n", (self.dir / "PKGBUILD").read_bytes())
+        code, output = self.run_cli(typed=("\n",))
+        self.assertEqual(code, 1)
+        self.assertIn("from your deep review", output)
+
+    def test_two_versions_of_one_source(self) -> None:
+        self.package(f"git+{URL}.git#tag=v2\n\tsource = git+{URL}.git#tag=v1", 3)
+        code, output = self.run_cli("deep", "demo")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.count(f"  {URL} refs/tags/v"), 2)
+
     def test_a_branch_is_compared_with_the_last_deep_review(self) -> None:
         self.package(f"git+{URL}.git", 3)
         _, output = self.run_cli("deep", "demo")
@@ -195,16 +242,15 @@ class Deep(CliCase):
 
 class Order(CliCase):
     def test_what_runs_during_the_build_comes_first(self) -> None:
-        def rank(path: str, status: str = "M") -> int:
-            return deep.rank(Change(path, status, "", "", path))
-
         for path in ("a/Makefile.am", "build.rs", "m4/x.m4", "configure.ac", ".cargo/config.toml"):
             self.assertEqual(rank(path), 0, path)
-        self.assertEqual(rank("docs/a.md", "X"), 0)
+        self.assertEqual(deep._rank(Change("docs/a.md", "X", "", "", "docs/a.md")), 0)
+        self.assertEqual(rank("src/app.ts"), 1)
         order = [rank(p) for p in ("src/main.c", "tests/a.c", "Cargo.lock", "po/de.po")]
         self.assertEqual(order, [1, 2, 3, 4])
 
     def test_levels(self) -> None:
         asks = {code for code, (level, _) in deep.RULES.items() if level is Level.ASK}
-        self.assertEqual(asks, {"archive-differs", "archive-checksum", "tag-moved"})
-        self.assertFalse(re.search("--safe-mode", deep.SYSTEM))
+        archive = {"archive-differs", "archive-checksum"}
+        rest = {"tag-moved", "version-gone", "build-unreadable", "incomplete"}
+        self.assertEqual(asks, archive | rest)
