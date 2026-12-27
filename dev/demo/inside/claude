@@ -1,0 +1,15 @@
+#!/usr/bin/python3 -I
+"""Passes a call on to the real Claude outside the container, which has the login."""
+
+import json
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as relay:
+    relay.connect("/run/demo/claude.sock")
+    relay.sendall(json.dumps({"args": sys.argv[1:], "prompt": sys.stdin.read()}).encode())
+    relay.shutdown(socket.SHUT_WR)
+    with relay.makefile() as reply:
+        answer = json.load(reply)
+sys.stdout.write(answer["output"])
+sys.exit(answer["code"])

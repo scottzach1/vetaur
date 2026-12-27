@@ -2,9 +2,16 @@
 name = "vetaur"
 version = "0.1.0"
 description = "Has Claude review an AUR package before anything in it runs"
+readme = "README.md"
 license = "BSD-2-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Zac Scott", email = "me@zaci.dev" }]
 requires-python = ">=3.14"
 dependencies = []  # Keep it that way.
+
+[project.urls]
+Repository = "https://github.com/scottzach1/vetaur"
+Issues = "https://github.com/scottzach1/vetaur/issues"
 
 [dependency-groups]
 dev = ["mypy", "ruff"]
@@ -19,7 +26,7 @@ exclude-newer = "1 week"
 
 [tool.ruff]
 line-length = 100
-extend-include = ["bin/vetaur", "dev/measure"]
+extend-include = ["bin/vetaur", "dev/measure", "dev/demo/inside/claude"]
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
@@ -29,6 +36,7 @@ ignore = ["S603"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S606"]
+"dev/demo/*" = ["S101"]
 
 [tool.mypy]
 files = ["vetaur", "tests", "dev/measure"]
