@@ -1,7 +1,10 @@
+import io
 import json
 import signal
 import subprocess
+import sys
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -259,14 +262,6 @@ class Commands(CliCase):
         self.assertIn("Nothing was stored", self.run_cli("forget", "demo")[1])
         self.assertEqual(self.run_cli("forget", "../demo")[0], 2)
 
-    def test_unexpected_error_is_not_a_pass(self) -> None:
-        with (
-            mock.patch.object(cli, "load_config", side_effect=RuntimeError("x\x1b")),
-            mock.patch.object(cli, "record") as record,
-        ):
-            self.assertEqual(cli.main(["."]), 2)
-        self.assertIn("RuntimeError: x<U+001B>", record.call_args.args[1])
-
     def test_prime(self) -> None:
         # Left over from a build. paru resets it, so it must not be approved.
         self.write("PKGBUILD", b"pkgver=9\n")
@@ -314,3 +309,17 @@ class Commands(CliCase):
         self.assertEqual(process.wait(), 1)
         self.assertLess(time.monotonic() - started, 4)
         self.assertFalse(Path("/proc", child.read_text().strip()).exists())
+
+
+class UnexpectedError(unittest.TestCase):
+    def test_is_not_a_pass(self) -> None:
+        for number in (signal.SIGTERM, signal.SIGHUP):  # Which `main` replaces.
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        with (
+            mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())),
+            mock.patch.object(sys, "stderr", io.TextIOWrapper(io.BytesIO())),
+            mock.patch.object(cli, "load_config", side_effect=RuntimeError("x\x1b")),
+            mock.patch.object(cli, "record") as record,
+        ):
+            self.assertEqual(cli.main(["."]), 2)
+        self.assertIn("RuntimeError: x<U+001B>", record.call_args.args[1])

@@ -1,7 +1,10 @@
 import os
 import subprocess
+import unittest
 
 from tests.cli_case import CliCase
+from vetaur import journal
+from vetaur.model import Finding, Level, Review
 
 
 class Log(CliCase):
@@ -82,3 +85,23 @@ class Log(CliCase):
         self.assertIn("demo 1??files?x?:?found?nothing-? (files", line)
         self.assertIn("ASK:x??NOTE:y?APPROVED?z (Claude);", line)
         self.assertIn("'a APPROVED b<U+001B>'", line)
+
+
+class Reasons(unittest.TestCase):
+    def test_lists_the_worst_first_and_no_notes(self) -> None:
+        fact = Finding("fact", Level.ASK, "first-install", None, "", "")
+        found = (
+            Finding("model", Level.NOTE, "minor", None, "", ""),
+            Finding("model", Level.BLOCK, "evil", None, "", ""),
+        )
+        text = journal.reasons((fact,), Review("Bad.", True, found))
+        self.assertEqual(text, "found BLOCK:evil (Claude), ASK:first-install; Claude said: 'Bad.'")
+        text = journal.reasons((), Review("Fine.", False, ()))
+        self.assertEqual(text, "found nothing, and the review was incomplete; Claude said: 'Fine.'")
+
+    def test_length_is_limited(self) -> None:
+        found = tuple(Finding("model", Level.ASK, "x" * 999, None, "", "") for _ in range(99))
+        text = journal.reasons((), Review("y" * 9999, True, found))
+        self.assertEqual(text.count("ASK:" + "x" * 60 + " (Claude)"), 20)
+        self.assertEqual(text.count("y"), journal.MAX_TEXT)
+        self.assertEqual(text.count("ASK:"), 20)

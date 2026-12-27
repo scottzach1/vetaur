@@ -3,7 +3,7 @@ import time
 from unittest import mock
 
 from tests.cli_case import CliCase
-from tests.helpers import PKGBUILD
+from tests.helpers import PKGBUILD, PackageCase
 from vetaur import package, version
 
 
@@ -23,6 +23,8 @@ class Version(CliCase):
         self.assertIn("newer vetaur. To get", self.run_cli()[1])
         self.assertNotIn("newer vetaur", self.run_cli()[1], "unchanged packages are quick")
 
+
+class Origin(PackageCase):
     def test_origin_that_does_not_answer(self) -> None:
         # Git runs this as the program that connects, so it stands in for a stalled ssh.
         self.script("ssh", f"echo $$ $SSH_AUTH_SOCK $HTTPS_PROXY >'{self.temp}/ran'\nsleep 30")
@@ -42,6 +44,7 @@ class Version(CliCase):
         self.assert_gone(int(pid))
 
     def test_compares_with_the_origin(self) -> None:
+        self.git("commit", "-q", "-m", "x")
         self.git("branch", "-M", "main")
         copy = self.temp / "copy"
         self.git("clone", "-q", str(self.dir), str(copy))
