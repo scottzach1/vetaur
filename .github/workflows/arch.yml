@@ -1,0 +1,38 @@
+# Runs one part of dev/check on Arch. The checks and the tests are separate workflows,
+# so that each has its own badge.
+name: arch
+
+on:
+  workflow_call:
+    inputs:
+      part:
+        description: What to give to dev/check, lint or tests
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # vetaur runs on Arch with its Python, so test it there. This is base-20261220.0.641360.
+    container: archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
+    steps:
+      # First, because checkout only fetches history if it finds Git.
+      # The keyring goes before the rest, or newer signing keys are unknown.
+      - run: pacman -Sy --noconfirm --needed archlinux-keyring
+      - run: pacman -Su --noconfirm --needed git python uv
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit that will land on main, with history to check the messages.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Not as root, which can read everything and which vetaur never runs as.
+      - run: useradd --create-home checker && chown -R checker .
+      - run: runuser -u checker -- env HOME=/home/checker dev/check "$PART"
+        env:
+          PART: ${{ inputs.part }}

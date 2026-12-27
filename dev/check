@@ -1,17 +1,32 @@
 #!/bin/sh
-# Runs every check, here and in CI. uv provides the tools; the tests use the
-# system Python, as vetaur does.
+# usage: dev/check [lint|tests]
+# Runs every check, here and in CI, or only one part. uv provides the tools; the
+# tests use the system Python, as vetaur does.
 set -eu
 cd "$(dirname "$0")/.."
-uv sync --locked --quiet
-uv run --no-sync ruff format --check .
-uv run --no-sync ruff check .
-uv run --no-sync mypy
-message=$(mktemp)
-trap 'rm -f "$message"' EXIT
-commits=$(git rev-list origin/main..HEAD)
-for commit in $commits; do
-	git log -1 --format=%B "$commit" >"$message"
-	dev/hooks/commit-msg "$message" committed
-done
-/usr/bin/python3 -W error -m unittest discover -s tests -t . "$@"
+
+lint() {
+	uv sync --locked --quiet
+	uv run --no-sync ruff format --check .
+	uv run --no-sync ruff check .
+	uv run --no-sync mypy
+	message=$(mktemp)
+	trap 'rm -f "$message"' EXIT
+	commits=$(git rev-list origin/main..HEAD)
+	for commit in $commits; do
+		git log -1 --format=%B "$commit" >"$message"
+		dev/hooks/commit-msg "$message" committed
+	done
+}
+tests() { /usr/bin/python3 -W error -m unittest discover -s tests -t .; }
+
+case ${1-all} in
+	# Not joined with &&, which would make the shell go on after a failed check.
+	all)
+		lint
+		tests
+		;;
+	lint) lint ;;
+	tests) tests ;;
+	*) sed -n 2p "$0" >&2 && exit 3 ;;
+esac
