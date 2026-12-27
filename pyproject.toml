@@ -1,7 +1,7 @@
 [project]
 name = "vetaur"
 version = "0.1.0"
-description = "Has Claude review an AUR package before anything in it runs"
+description = "Pre-build hook for paru: AI agent reviews AUR build files"
 readme = "README.md"
 license = "BSD-2-Clause"
 license-files = ["LICENSE"]

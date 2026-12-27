@@ -166,8 +166,9 @@ plus vote count, first-submitted date, and last-modified date (shown only for ne
 packages). Because the RPC accepts package names rather than `pkgbase`, vetaur queries
 at most 20 validated names in total (`pkgbase` included, plus `pkgname` values from
 `.SRCINFO`) and accepts a result only if its `PackageBase` matches. Requests use a
-10-second timeout, a 1 MiB reply cap, and Python's default User-Agent. Usernames are
-validated in both directions. Any error produces "unknown".
+10-second timeout, a 1 MiB reply cap, and Python's default User-Agent. Package names are
+validated before they are sent, and usernames when they come back. Any error produces
+"unknown".
 
 ### Facts (automatic checks)
 
@@ -325,10 +326,11 @@ PreBuildCommand = /usr/local/bin/vetaur --hook .
 ```
 
 - **Log:** each decision writes one line to syslog under the identifier `vetaur`
-  (`LOG_AUTHPRIV`), recording the outcome, package name, version, first 16 hex digits of
-  the file digest, findings above `NOTE`, Claude's summary, model/effort (on approval),
-  and installed vetaur commit. Refusals, failures, and builds without a review use
-  `WARNING` priority.
+  (`LOG_AUTHPRIV`), recording the outcome (approved, refused, not reviewed, allowed once
+  without a review, unchanged, forgotten, stopped, or failed), package name, version,
+  first 16 hex digits of the file digest, findings above `NOTE`, Claude's summary,
+  model/effort (on approval), and installed vetaur commit. Refusals, failures, and
+  builds without a review use `WARNING` priority.
 - **Updates:** `version`, `prime`, and reviews of changed packages compare `HEAD` with
   `origin`'s `refs/heads/main` via `git ls-remote` (5-second timeout) and print a notice
   when behind. vetaur never updates itself automatically: new code for a security tool
@@ -399,17 +401,19 @@ measure how well subtler or novel attacks are caught. Reviews took 3 to 14 secon
 ## Possible future work
 
 - **Upstream source review:** obtain the source list from `makepkg --printsrcinfo`
-  inside bubblewrap (no network, no home directory), fetch and unpack sources within
-  strict limits, cache approved sources so disappearing tarballs can still be diffed,
-  and rank changes (build scripts, new binaries, network or process calls). Because
-  large upstream diffs will not fit a blocking hook, this would run ahead of the update.
-  Prebuilt binary packages would rely on host, signature, and checksum checks rather
-  than source diffs.
+  inside bubblewrap (no network, no home directory). A `PKGBUILD` can detect this and
+  lie, so the real build must be checked against it. Then fetch and unpack sources
+  within strict limits, cache approved sources so disappearing tarballs can still be
+  diffed, and rank changes (build scripts, new binaries, network or process calls).
+  Because large upstream diffs will not fit a blocking hook, this would run ahead of the
+  update. Prebuilt binary packages would rely on host, signature, and checksum checks
+  rather than source diffs.
 - **Re-verifying the approved digest at build time:** wrap `makepkg` through paru's
   `Makepkg` setting to re-check the approved digest before each invocation, closing the
   multi-package race between hook and build. `-git` packages would also need `--holdver`
   on every call because paru passes it only on the final build.
 - **Isolated web research:** a separate Claude call with web access that receives only
   validated package names, versions, and URLs — never file contents — and can only add
-  findings, never lower one. Fetching package-chosen hosts would also reveal that a
-  review is happening, so it would need careful boundaries.
+  findings, never lower one, since an attacker may control the pages. Fetching
+  package-chosen hosts would also reveal that a review is happening, so it would need
+  careful boundaries.

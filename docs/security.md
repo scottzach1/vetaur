@@ -103,8 +103,10 @@ directory, so vetaur never runs Claude inside the package directory:
 
 Outside the package repository, vetaur reads only its own config and state files,
 pacman's local database (`/var/lib/pacman/local`), and — for a new package in hook mode
-— the committed `.SRCINFO` of other clones in paru's cache. None of that is sent over
-the network, except the findings you accepted at the last approval (stored in state).
+— the committed `.SRCINFO` of other clones in paru's cache. Of that, only
+this reaches Claude: from state, the findings you accepted, the time of the approval,
+the earlier maintainers when they changed, and the approved files as the old side of the
+diffs; from pacman's database, only whether the package is installed.
 
 Network requests:
 
@@ -114,7 +116,8 @@ Network requests:
   unified diffs since the last approval, and the escaped text of every tracked
   non-binary file (with executable flags). Binary files are sent only as path,
   executable flag, byte size, and SHA-256 hash. AUR votes, submission dates, and other
-  clones in paru's cache are shown only to you, not sent to Claude.
+  clones in paru's cache are shown only to you, not sent to Claude. Claude Code
+  may add details of its own to a request, which vetaur does not control.
 - **`aur.archlinux.org`:** for each new or changed AUR package, vetaur queries
   `https://aur.archlinux.org/rpc/v5/info` with at most 20 validated names in total
   (`pkgbase` included, plus `pkgname` values from `.SRCINFO`), using a 10-second
@@ -123,15 +126,15 @@ Network requests:
   changed packages, `git ls-remote origin refs/heads/main` checks whether a newer commit
   exists (5-second timeout; nothing is fetched or pulled).
 - **Unchanged approved packages:** in the hook or a single-package review, no network
-  calls are made and no files are written. (`vetaur prime` still checks vetaur's Git
-  origin once at the start for a newer version.)
+  calls are made, and nothing is written except one line in the journal. (`vetaur prime`
+  still checks vetaur's Git origin once at the start for a newer version.)
 
 ## Known limits
 
 - **The build may not match the review across a multi-package run.** paru runs all
-  `PreBuildCommand` hooks first, then builds packages one by one. An already approved
-  malicious package built earlier in the same run can modify a later package before it
-  builds.
+  `PreBuildCommand` hooks first, then builds packages one by one. Anything an earlier
+  package's build runs, including upstream code that vetaur never reviews, can modify a
+  later package before it builds.
 - **Upstream code is not reviewed.** Source tarballs, prebuilt binaries, and `-git`
   commit movement are not inspected.
 - **GitHub serves fork commits under the original repository URL.** A source pinned to a
@@ -141,7 +144,8 @@ Network requests:
 - **Running `makepkg` directly bypasses the hook.** So do builds started outside paru.
 - **`paru -B` and PKGBUILD repositories run code early.** paru runs
   `makepkg --printsrcinfo` before `PreBuildCommand`, executing top-level `PKGBUILD`
-  code. vetaur prints a warning when run in hook mode on a non-AUR repository.
+  code. vetaur prints a warning when run in hook mode on a non-AUR repository. An
+  AUR clone built with `paru -B` gets no warning.
 - **Reused downloads and `SKIP` checksums.** `makepkg` reuses downloaded files left in
   the package directory, and sources with `SKIP` checksums are not verified by
   `makepkg`. Planting a local file requires code already running as your user.

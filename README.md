@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/media/banner.webp" alt="vetaur: Claude reviews AUR files before paru builds">
+  <img src="docs/media/banner.webp" alt="vetaur. Pre-build hook for paru: AI agent reviews AUR build files">
 </h1>
 
 <p align="center">
@@ -31,19 +31,18 @@ works with or without it.*
 
 - **Hooks into paru before `makepkg` runs** for AUR packages, working with or without
   paru's own review screen.
-- **Focuses on what changed.** Approved versions are saved so updates are diffed against
-  them, and unchanged packages pass immediately.
+- **Focuses on what changed.** Approved versions are saved (the baseline) so updates are
+  diffed against them, and unchanged packages pass immediately.
 - **Runs automatic checks first** for NUL bytes, hidden characters, invalid UTF-8,
   coding-agent or editor configs (`.claude`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`,
   `.envrc`, `.vscode`), maintainer changes, new packages, new download origins, new
   install scripts or hooks, changed binaries, and slow-to-diff files. Claude can raise a
   concern, never overrule an automatic check.
-- **Reviews every tracked file in full** (no partial reviews; refuses symlinks,
+- **Reads every tracked file in full** (no partial reviews; refuses symlinks,
   submodules, or oversized packages) and runs Claude in an empty directory with tools
   disabled.
 - **Fails closed.** Any error or timeout blocks the build unless you override on a
-  terminal. Every decision is logged to the system journal. Python 3.14 standard library
-  only.
+  terminal. Every decision is logged to the system journal.
 
 ### What is sent where, and what it costs
 
@@ -51,7 +50,9 @@ works with or without it.*
   in the package's repository, the package name, the AUR usernames of its maintainers,
   the results of the automatic checks, the diff since your last approval (if any), and
   the findings you accepted before. Binaries are sent only as name, executable flag,
-  size, and SHA-256 hash. Nothing else from your computer is sent.
+  size, and SHA-256 hash. vetaur also sends the time of your last approval and the
+  number of files, and adds nothing else from your computer. Claude Code may add details
+  of its own to a request, which vetaur does not control.
 - **`aur.archlinux.org`:** package names are looked up to check maintainers (and to show
   age and votes for a new package; those are not sent to Claude).
 - **GitHub (vetaur's own Git origin):** `git ls-remote` checks `main` for a newer
@@ -61,10 +62,10 @@ In the hook or a single-package review, an unchanged approved package makes no n
 calls and costs nothing (`vetaur prime` still checks GitHub once at the start for a
 newer version of vetaur).
 
-A review runs once per changed package and takes 3 to 14 seconds. Rerunning on the same
-files with the same settings reuses the stored review. Each call counts towards your
-Claude plan or API bill: trial calls for packages of 2 to 64 KB reported $0.03 to $0.24
-with the default model (`opus` at `medium` effort).
+A review runs once per changed package, and took 3 to 14 seconds in the test runs below.
+Rerunning on the same files with the same settings reuses the stored review. Each call
+counts towards your Claude plan or API bill: trial calls for packages of 2 to 64 KB
+reported $0.03 to $0.24 with the default model (`opus` at `medium` effort).
 
 ## Status and known limits
 
@@ -76,8 +77,8 @@ In one test run each with `opus` at `medium` effort:
 - **12 planted attacks** added as updates to approved packages: 11 blocked, 1 turned
   into a question (moving a source to another GitHub account while keeping its
   checksum), none passed.
-- **29 real AUR packages** without an approved version: 28 passed, 1 asked (about
-  Spotify's binary signing key).
+- **29 real AUR packages**, treated as installed but without an approved version (as
+  `vetaur prime` sees them): 28 passed, 1 asked (about Spotify's binary signing key).
 - **The latest updates of all 29 packages:** all 29 passed.
 
 The planted attacks were all reconstructions of known kinds, so one run does not show
@@ -90,11 +91,12 @@ Main limits:
 - **Claude can be wrong or tricked.** Automatic checks reduce this risk but do not
   remove it.
 - **Earlier builds can affect later ones.** paru runs all hooks first and then builds
-  packages one by one, so an already approved malicious package built earlier in the
-  same run could alter a later package before it builds.
+  packages one by one, so anything an earlier package's build runs, including upstream
+  code that vetaur never reviews, could alter a later package before it builds.
 - **Local builds and direct `makepkg` are not covered.** For `paru -B` and PKGBUILD
   repositories, paru runs `makepkg --printsrcinfo` before the hook, running top-level
-  `PKGBUILD` code (vetaur warns when this happens). Direct `makepkg` bypasses the hook.
+  `PKGBUILD` code (vetaur warns about this only when the directory is not a clone from
+  the AUR). Direct `makepkg` bypasses the hook.
 - **GitHub fork commits keep the original URL.** GitHub serves commits from any fork
   under the original repository's address.
 
@@ -109,7 +111,9 @@ See [docs/security.md](docs/security.md) for the trust model and full list of li
 - [Claude Code](https://claude.com/claude-code), signed in, at `/usr/bin/claude`
 
 vetaur calls `/usr/bin/claude` directly and never searches `PATH`. The AUR package
-`claude-code` installs it there; Anthropic's own installer does not.
+`claude-code` installs it there; Anthropic's own installer does not. Logins that depend
+on other environment variables (Bedrock, Vertex, a custom base URL) are not passed on
+and will fail.
 
 ## Installing
 
@@ -147,9 +151,9 @@ PreBuildCommand = /usr/local/bin/vetaur --hook .
 > applying. If the file already has a `[bin]` section, put `PreBuildCommand` inside it.
 > paru runs only one `PreBuildCommand`.
 
-5. Optionally, review and approve the installed packages already in paru's cache (asks
-   about anything that is not a plain pass, skips uninstalled clones, and installs
-   nothing):
+5. Optionally, review and approve the installed packages already in paru's cache (one
+   Claude call per package; asks about anything that is not a plain pass, skips
+   uninstalled clones, and installs nothing):
 
 ```sh
 vetaur prime ~/.cache/paru/clone/*
@@ -161,8 +165,8 @@ vetaur prime ~/.cache/paru/clone/*
 git -C ~/.local/share/vetaur pull
 ```
 
-vetaur notifies you when a newer version is available, but never updates itself on
-purpose.
+vetaur notifies you when a newer version is available and, on purpose, never updates
+itself.
 
 ### Uninstalling
 
@@ -174,7 +178,8 @@ sudo rm /usr/local/bin/vetaur
 rm -rf ~/.local/share/vetaur ~/.local/state/vetaur ~/.config/vetaur
 ```
 
-Past log entries stay in the system journal.
+If `XDG_STATE_HOME` or `XDG_CONFIG_HOME` is set, the `vetaur` directories are there
+instead. Past log entries stay in the system journal.
 
 ## Using it
 

@@ -85,7 +85,8 @@ The body has three parts:
    not tested. Only list checks that were actually run.
 3. **The issue**, as `Refs #12`, or `Closes #12` when the commit finishes it. Separate
    several `Refs` with commas, as in `Refs #12, #13`, but put each `Closes` on its own
-   line because GitHub closes only the first issue in a list.
+   line because GitHub closes only the first issue in a list. Every commit needs one, so
+   open an issue first.
 
 ```
 fix(snapshot): refuse symlinked tracked files
