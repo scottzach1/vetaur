@@ -13,9 +13,9 @@ usage: dev/demo/record.py          record, and draw
        dev/demo/record.py --draw   only draw the last recording again
 
 It runs in a container without a network, where inside/aur.py stands in for the AUR.
-Needs Docker, paru and a signed-in Claude Code. Claude runs outside the container, and
-its answers are the real ones, so each recording differs a little. Look at the result
-before you commit it.
+Needs Docker, paru, a signed-in Claude Code, and user ID 1000, as in the container.
+Claude runs outside the container, and its answers are the real ones: each recording
+makes four paid calls, and differs a little. Look at the result before you commit it.
 """
 
 import contextlib
@@ -44,7 +44,7 @@ ROOT = HERE.parent.parent
 OUTPUT = ROOT / "docs/media/demo.webp"
 DOCKER = "/usr/bin/docker"
 NAME = "vetaur-demo"
-LAST = Path(tempfile.gettempdir()) / f"{NAME}.json"
+LAST = Path(f"/run/user/{os.getuid()}/{NAME}.json")
 
 COLUMNS, ROWS = 92, 27
 SIZE, LINE, PADDING, BAR = 20, 27, 22, 38
@@ -78,6 +78,19 @@ STEPS = (
     (r"shows the changes\): $", "\n", 6.0),
 )
 
+# The only call that the container may make. None is text, which gives no access.
+CALL = (
+    *("-p", "--model", "opus", "--effort", "medium"),
+    *("--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config"),
+    *("--no-session-persistence", "--output-format", "json"),
+    *("--system-prompt", None, "--json-schema", None),
+)
+
+
+def is_allowed(args: list[str]) -> bool:
+    """Say whether these are exactly the arguments that vetaur gives Claude."""
+    return len(args) == len(CALL) and all(b in (None, a) for a, b in zip(args, CALL, strict=True))
+
 
 def relay(address: Path) -> None:
     """Answer calls from the container with the real Claude, in an empty directory."""
@@ -89,7 +102,7 @@ def relay(address: Path) -> None:
         with client, client.makefile("rw") as file, tempfile.TemporaryDirectory() as empty:
             call = json.load(file)
             args = call["args"]
-            if args[:1] != ["-p"] or args[args.index("--tools") + 1] != "":
+            if not is_allowed(args):
                 raise ValueError("this is not a call from vetaur")
             env = {"HOME": str(Path.home()), "PATH": "/usr/bin"}
             command = ["/usr/bin/claude", *args]

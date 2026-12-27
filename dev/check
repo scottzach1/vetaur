@@ -28,5 +28,5 @@ case ${1-all} in
 		;;
 	lint) lint ;;
 	tests) tests ;;
-	*) sed -n 2p "$0" >&2 && exit 3 ;;
+	*) sed -n 2p dev/check >&2 && exit 3 ;;
 esac
