@@ -10,7 +10,7 @@ license=(BSD-2-Clause)
 depends=('python>=3.14' git)
 # Neither is in Arch's own repositories, so pacman could not install them.
 optdepends=(
-	'claude-code: reviews the packages, required for that (AUR)'
+	'claude-code: does the reviews, and without it every build is refused (AUR)'
 	'paru: runs vetaur before each build (AUR)'
 )
 source=("git+$url.git#tag=v$pkgver")
@@ -22,7 +22,8 @@ package() {
 	local share=/usr/share/$pkgname
 	install -Dm755 bin/vetaur -t "$pkgdir$share/bin"
 	install -Dm644 vetaur/*.py -t "$pkgdir$share/vetaur"
-	# Or Python would write these itself when root runs vetaur.
+	# Or Python would write these itself when root runs vetaur. They are only for the
+	# Python that built the package.
 	python -m compileall -q -s "$pkgdir" -p / "$pkgdir$share/vetaur"
 	install -d "$pkgdir/usr/bin"
 	ln -s "../share/$pkgname/bin/vetaur" "$pkgdir/usr/bin/vetaur"

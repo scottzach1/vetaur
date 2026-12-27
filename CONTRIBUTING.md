@@ -169,3 +169,8 @@ Feature branches may be force-pushed freely. `main` cannot be rewritten or delet
    from the tag, tries it in a clean container, and adds it to the release. To run it by
    hand: `gh workflow run package.yml -f tag=vX.Y.Z`. It never replaces a file that is
    already there.
+4. Check that the workflow passed. Until it has, the README's download link does not
+   work, because it follows the latest release.
+
+When Arch moves to a new Python, such as 3.15, build the package again: raise `pkgrel`,
+delete the file from the release, and run the workflow by hand.

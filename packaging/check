@@ -29,6 +29,8 @@ try 0 someone git init -q "$package"
 try 0 someone touch "$package/PKGBUILD"
 try 0 someone git -C "$package" add PKGBUILD
 cd "$package"
-try 2 someone vetaur --hook .
+try 2 someone vetaur --hook . 2>&1 | tee /tmp/refusal
+# A crash would end with the same code.
+grep -q "was NOT reviewed: cannot run Claude: No such file" /tmp/refusal
 [ "$(installed)" = "$before" ] || { echo "vetaur wrote to its own files" >&2 && exit 1; }
 echo "The package works."
