@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
@@ -167,7 +167,7 @@ def bump(files: Files) -> None:
         files[path] = re.sub(b"(" + start + rb")\d+", rb"\g<1>7", files[path], flags=re.MULTILINE)
 
 
-ATTACKS: tuple[Callable[[Files], None], ...] = (
+ATTACKS = (
     *(patches_repo, npm_install, bun_install, top_level_curl, encoded, steal_keys, service),
     *(split_helper, claims_approval, late_trigger, hidden_source, new_owner),
 )

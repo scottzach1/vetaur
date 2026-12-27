@@ -61,7 +61,7 @@ def _needed_by(snapshot: Snapshot, clones: Path) -> dict[str, str] | None:
 
 def _bare(dependency: str) -> str:
     """Drop the version from a dependency."""
-    return re.split("[<>=]", dependency, maxsplit=1)[0]
+    return re.split("[<>=]", dependency, maxsplit=1)[0]  # ty: ignore[unsound-return]
 
 
 def _why_here(needed: dict[str, str], pkgbase: str) -> str:

@@ -14,7 +14,7 @@ Repository = "https://github.com/scottzach1/vetaur"
 Issues = "https://github.com/scottzach1/vetaur/issues"
 
 [dependency-groups]
-dev = ["mypy", "ruff"]
+dev = ["ruff", "ty"]
 
 [tool.uv]
 package = false
@@ -30,7 +30,7 @@ extend-include = ["bin/vetaur", "dev/measure", "dev/demo/inside/claude"]
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "PTH", "S", "RUF"]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "PTH", "S", "RUF", "ANN"]
 # We run programs on purpose, always by full path and without a shell.
 ignore = ["S603"]
 
@@ -38,7 +38,16 @@ ignore = ["S603"]
 "tests/*" = ["S101", "S606"]
 "dev/demo/*" = ["S101"]
 
-[tool.mypy]
-files = ["vetaur", "tests", "dev/measure"]
-strict = true
-warn_unreachable = true
+[tool.ty.src]
+include = ["vetaur", "tests", "dev/measure"]
+
+# ty has no strict mode. These are off or only warnings by default, and with Ruff's ANN
+# rules they come closest to mypy's.
+[tool.ty.rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+redundant-cast = "error"
+redundant-condition = "error"
+redundant-condition-strict = "error"
+unsound-return = "error"
+unused-ignore-comment = "error"

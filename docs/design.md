@@ -345,7 +345,7 @@ PreBuildCommand = /usr/bin/vetaur --hook .
 ## Testing
 
 `dev/check` runs both lint and tests; see [CONTRIBUTING.md](../CONTRIBUTING.md) for
-usage. `uv` installs `ruff` and `mypy` from a hash-pinned lock file using wheels only
+usage. `uv` installs `ruff` and `ty` from a hash-pinned lock file using wheels only
 and excluding releases newer than one week. Unit tests run under `/usr/bin/python3` with
 `-W error`, including a test that fails if `vetaur` imports anything outside the
 standard library. `dev/check lint` also validates commit messages since `origin/main`.

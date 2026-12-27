@@ -50,10 +50,10 @@ dev/check
 
 `dev/check` runs two parts, which you can also run on their own:
 
-- `dev/check lint` — uses [uv](https://docs.astral.sh/uv/) to install `ruff` and `mypy`
+- `dev/check lint` — uses [uv](https://docs.astral.sh/uv/) to install `ruff` and `ty`
   from `uv.lock` (wheels only, nothing published in the last week), runs
-  `ruff format --check .`, `ruff check .`, `mypy`, and checks every commit message since
-  `origin/main` against [dev/hooks/commit-msg](dev/hooks/commit-msg).
+  `ruff format --check .`, `ruff check .`, `ty check`, and checks every commit message
+  since `origin/main` against [dev/hooks/commit-msg](dev/hooks/commit-msg).
 - `dev/check tests` — runs the `unittest` suite with `/usr/bin/python3 -W error`. It
   needs only Python 3.14, not `uv`, and includes a test that fails if `vetaur` imports
   anything outside the standard library.

@@ -56,7 +56,7 @@ class Case:
 def main(args: list[str]) -> int:
     """Run a command. Whatever goes wrong, the result is never "allowed"."""
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(errors="backslashreplace")  # type: ignore[union-attr]
+        stream.reconfigure(errors="backslashreplace")  # ty: ignore[missing-union-attribute]
     # Otherwise Python would end at once, and leave Claude running.
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, signal.default_int_handler)

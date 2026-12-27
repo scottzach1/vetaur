@@ -1,7 +1,6 @@
 __pycache__/
 *.pyc
 .venv/
-.mypy_cache/
 .ruff_cache/
 # What makepkg leaves behind.
 /packaging/vetaur/

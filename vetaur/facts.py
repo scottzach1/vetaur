@@ -256,4 +256,4 @@ def _origin(source: str) -> str:
         if owner.lower() in NOT_OWNERS:
             return source
         origin = f"{host}/{owner.lower()}"
-    return origin if scheme in SECURE else f"{scheme}://{origin}"
+    return origin if scheme in SECURE else f"{scheme}://{origin}"  # ty: ignore[unsound-return]
