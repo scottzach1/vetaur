@@ -6,7 +6,8 @@ import termios
 
 from vetaur.model import Finding, Level, Review
 
-COLOURS = {Level.NOTE: "2", Level.ASK: "33", Level.BLOCK: "1;31"}
+GREEN, YELLOW, RED, FAINT = "32", "33", "1;31", "2"
+COLOURS = {Level.NOTE: FAINT, Level.ASK: YELLOW, Level.BLOCK: RED}
 MAX_TEXT = 1000
 MAX_LINES = 10
 MAX_FINDINGS = 20
@@ -44,8 +45,8 @@ def show(facts: tuple[Finding, ...], review: Review) -> None:
         if len(lines) > limit:
             say(f"        and {len(lines) - limit} more lines")
     if not review.complete:
-        say("  Claude could not review everything it was given.", COLOURS[Level.ASK])
-    say("  Only the packaging was reviewed, not the software it downloads.", "2")
+        say("  Claude could not review everything it was given.", YELLOW)
+    say("  Only the packaging was reviewed, not the software it downloads.", FAINT)
 
 
 def ask(question: str) -> str:

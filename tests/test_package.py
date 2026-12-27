@@ -49,7 +49,7 @@ class ReadSnapshot(PackageCase):
             ("https://github.com/demo/demo", False),
         ):
             with self.subTest(url=url):
-                self.git("remote", "set-url", "origin", url)
+                self.set_origin(url)
                 result = read_snapshot(self.dir)
                 self.assertEqual(result.is_aur, expected)
                 self.assertEqual(result.pkgbase, "other" if expected else "demo")
@@ -57,7 +57,7 @@ class ReadSnapshot(PackageCase):
     def test_refuses_odd_aur_names(self) -> None:
         for name in ("../demo", "demo/", "", "Demo", "a b"):
             with self.subTest(name=name):
-                self.git("remote", "set-url", "origin", f"https://aur.archlinux.org/{name}")
+                self.set_origin(f"https://aur.archlinux.org/{name}")
                 self.refuse("unexpected AUR address")
 
     def test_second_origin_address_is_refused(self) -> None:
@@ -169,9 +169,7 @@ class ReadSnapshot(PackageCase):
 
     def test_runs_nothing_from_repository_settings(self) -> None:
         marker = self.temp / "ran"
-        script = self.temp / "hook"
-        script.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
-        script.chmod(0o755)
+        script = self.script("hook", f"touch '{marker}'")
         self.commit()
         self.git("config", "core.fsmonitor", str(script))
         self.git("ls-files")

@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from vetaur.cli import load_config
+from vetaur.config import load_config
 from vetaur.diffs import diff
 from vetaur.facts import find_facts
 from vetaur.model import Entry, Level, NotReviewedError, Review, Snapshot

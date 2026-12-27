@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from vetaur.config import own_directory
 from vetaur.model import (
     Entry,
     Finding,
@@ -164,10 +165,7 @@ def _require_aur(snapshot: Snapshot) -> None:
 def _path(pkgbase: str) -> Path:
     if not PKGBASE.fullmatch(pkgbase):
         raise StateError("not a valid AUR package name")
-    base = Path(os.environ.get("XDG_STATE_HOME", ""))
-    if not base.is_absolute():  # The XDG specification says to ignore these.
-        base = Path.home() / ".local/state"
-    return base / "vetaur" / f"{pkgbase}.json"
+    return own_directory("XDG_STATE_HOME", ".local/state") / f"{pkgbase}.json"
 
 
 def _finding(finding: Finding) -> dict[str, object]:

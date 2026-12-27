@@ -1,22 +1,20 @@
 """The commands: review one package, prime many, or forget one."""
 
 import os
-import re
 import signal
 import sys
-import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
-from vetaur import aur, facts, journal, reviewer, state, terminal, version
+from vetaur import aur, facts, journal, newcomer, reviewer, state, terminal, version
+from vetaur.config import Config, ConfigError, load_config
 from vetaur.diffs import diff
 from vetaur.journal import INFO, NOTICE, WARNING, record
 from vetaur.model import Finding, Level, NotReviewedError, Review, Snapshot, SnapshotError, decide
 from vetaur.package import PKGBASE, aur_pkgbase, read_snapshot, srcinfo
 from vetaur.state import State
-from vetaur.terminal import ask, say
+from vetaur.terminal import COLOURS, GREEN, RED, YELLOW, ask, say
 from vetaur.text import visible_name
 
 USAGE = """\
@@ -26,19 +24,8 @@ usage: vetaur [--hook] DIR      review one package
        vetaur version           show the version, and whether there is a newer one"""
 
 ALLOWED, REFUSED, NOT_REVIEWED, BAD_USAGE = range(4)
+COMMANDS = ("prime", "forget", "version")
 PARALLEL = 3
-MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
-
-
-class ConfigError(Exception):
-    pass
-
-
-@dataclass(frozen=True)
-class Config:
-    model: str = "opus"
-    effort: str = "medium"
 
 
 @dataclass(frozen=True)
@@ -118,30 +105,6 @@ def main(args: list[str]) -> int:
         return NOT_REVIEWED
 
 
-COMMANDS = ("prime", "forget", "version")
-
-
-def load_config() -> Config:
-    base = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-    if not base.is_absolute():  # Relative would mean inside the package.
-        base = Path.home() / ".config"
-    path = base / "vetaur/config.toml"
-    try:
-        values = tomllib.loads(path.read_text())
-    except FileNotFoundError:
-        return Config()
-    except (OSError, ValueError) as error:
-        raise ConfigError(f"cannot use {path}: {error}") from error
-    if unknown := values.keys() - {"model", "effort"}:
-        raise ConfigError(f"unknown setting in {path}: {', '.join(sorted(unknown))}")
-    config = Config(**values)
-    if not isinstance(config.model, str) or not MODEL.fullmatch(config.model):
-        raise ConfigError(f"model is not valid in {path}")
-    if config.effort not in EFFORTS:
-        raise ConfigError(f"effort in {path} must be one of: {', '.join(EFFORTS)}")
-    return config
-
-
 def check(directory: Path, config: Config, *, hook: bool) -> int:
     """Review the package in a directory, and ask if it is not a plain pass."""
     try:
@@ -152,18 +115,13 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
         # There is nothing to retry or to show.
         name = os.environ.get("PKGBASE", "") if hook else directory.resolve().name
         name = visible_name(name)
-        say(f"{name} was NOT reviewed: {error}", "1;31")
-        if build_once(name):
-            record(WARNING, f"ALLOWED ONCE WITHOUT REVIEW {name}: {error}")
-            return ALLOWED
-        how_to_skip([name])
-        record(WARNING, f"NOT REVIEWED {name}: {error}")
-        return NOT_REVIEWED
+        say(f"{name} was NOT reviewed: {error}", RED)
+        return without_review(name, [name], error, allowed=build_once(name))
     if not case.snapshot.is_aur:
         say(f"{case.name} is not a clone from the AUR, so nothing about it is remembered.")
         say("Files that Git does not track are not reviewed.")
         if hook:
-            say("paru has already run code from this PKGBUILD.", "33")
+            say("paru has already run code from this PKGBUILD.", YELLOW)
     if case.approved:
         say(f"vetaur: {case.name} has not changed since you approved it")
         record(INFO, f"ALLOWED {case.label}: unchanged since it was approved")
@@ -175,17 +133,15 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
             review = ask_claude(case, config)
             break
         except NotReviewedError as error:
-            say(f"{case.name} was NOT reviewed: {error}", "1;31")
+            say(f"{case.name} was NOT reviewed: {error}", RED)
             question = "[r]etry, [b]uild once anyway, or stop? (? shows the changes): "
             answer = choose(question, case).strip()
-            if answer == "b" and build_once(case.name):
+            if answer == "r":
+                continue
+            allowed = answer == "b" and build_once(case.name)
+            if allowed:
                 unchanged(directory, case)
-                record(WARNING, f"ALLOWED ONCE WITHOUT REVIEW {case.label}: {error}")
-                return ALLOWED
-            if answer != "r":
-                how_to_skip(package_names(case.snapshot))
-                record(WARNING, f"NOT REVIEWED {case.label}: {error}")
-                return NOT_REVIEWED
+            return without_review(case.label, package_names(case.snapshot), error, allowed=allowed)
     if not judge(case, review):
         say(f"{case.name} was refused.")
         how_to_skip(package_names(case.snapshot))
@@ -193,12 +149,25 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
         return REFUSED
     # The files could have changed while Claude or the user was busy.
     unchanged(directory, case)
-    remember(case, review)
-    record_approval(case, review, config)
+    approve(case, review, config)
     return ALLOWED
 
 
-def record_approval(case: Case, review: Review, config: Config) -> None:
+def without_review(label: str, names: list[str], error: Exception, *, allowed: bool) -> int:
+    """End without a review. Nothing is stored, so the next run asks again."""
+    if allowed:
+        record(WARNING, f"ALLOWED ONCE WITHOUT REVIEW {label}: {error}")
+        return ALLOWED
+    how_to_skip(names)
+    record(WARNING, f"NOT REVIEWED {label}: {error}")
+    return NOT_REVIEWED
+
+
+def approve(case: Case, review: Review, config: Config) -> None:
+    """Make this the version that later ones are compared with, and log it."""
+    if case.snapshot.is_aur:
+        approval = state.approve(case.snapshot, review, case.facts, case.maintainers)
+        state.save(case.snapshot.pkgbase, approval)
     asked = decide(case.facts, review) > Level.NOTE
     how = "by the user" if asked else "without a question"
     found = journal.reasons(case.facts, review)
@@ -208,18 +177,47 @@ def record_approval(case: Case, review: Review, config: Config) -> None:
 
 def say_if_outdated() -> bool | None:
     if old := version.outdated():
-        say(f"There is a newer vetaur. To get it, run: git -C {version.HERE} pull", "33")
+        say(f"There is a newer vetaur. To get it, run: git -C {version.HERE} pull", YELLOW)
     return old
 
 
 def prime(directories: list[Path], config: Config) -> int:
     """Review the committed files, which paru will reset to, and approve them."""
     say_if_outdated()
+    cases, result = to_prime(directories)
+    say(f"vetaur: {len(cases)} to review. This installs nothing.")
+    with ThreadPoolExecutor(PARALLEL) as pool:
+        try:
+            jobs = [(case, pool.submit(ask_claude, case, config)) for case in cases]
+            for case, job in jobs:
+                try:
+                    review = job.result()
+                except NotReviewedError as error:
+                    record(WARNING, f"NOT REVIEWED {case.label}: {error}")
+                    say(f"{case.name} was NOT reviewed: {error}", RED)
+                    result = NOT_REVIEWED
+                    continue
+                if judge(case, review):
+                    approve(case, review, config)
+                else:
+                    record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
+                    say(f"{case.name} was not approved")
+                    result = max(result, REFUSED)
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            reviewer.stop()
+            raise
+    return result
+
+
+def to_prime(directories: list[Path]) -> tuple[list[Case], int]:
+    """Return what needs a review, and NOT_REVIEWED if something could not be read."""
     cases: list[Case] = []
     absent: list[str] = []
     installed = facts.installed_pkgbases()
     result = ALLOWED
     for directory in directories:
+        name = visible_name(str(directory))
         try:
             pkgbase = aur_pkgbase(directory)
             if pkgbase is None:
@@ -230,41 +228,17 @@ def prime(directories: list[Path], config: Config) -> int:
                 continue
             case = prepare(directory, committed=True)
         except NotReviewedError as error:
-            name = visible_name(str(directory))
             record(WARNING, f"NOT REVIEWED {name}: {error}")
-            say(f"{name} was NOT reviewed: {error}", "1;31")
+            say(f"{name} was NOT reviewed: {error}", RED)
             result = NOT_REVIEWED
             continue
         if case.name in (other.name for other in cases):
-            say(f"{visible_name(str(directory))} is skipped, because {case.name} was already given")
+            say(f"{name} is skipped, because {case.name} was already given")
         elif not case.approved:
             cases.append(case)
     if absent:
         say(f"Skipped, because they are not installed: {', '.join(absent)}")
-    say(f"vetaur: {len(cases)} to review. This installs nothing.")
-    with ThreadPoolExecutor(PARALLEL) as pool:
-        try:
-            jobs = [(case, pool.submit(ask_claude, case, config)) for case in cases]
-            for case, job in jobs:
-                try:
-                    review = job.result()
-                except NotReviewedError as error:
-                    record(WARNING, f"NOT REVIEWED {case.label}: {error}")
-                    say(f"{case.name} was NOT reviewed: {error}", "1;31")
-                    result = NOT_REVIEWED
-                    continue
-                if judge(case, review):
-                    remember(case, review)
-                    record_approval(case, review, config)
-                else:
-                    record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
-                    say(f"{case.name} was not approved")
-                    result = max(result, REFUSED)
-        except BaseException:
-            pool.shutdown(wait=False, cancel_futures=True)
-            reviewer.stop()
-            raise
-    return result
+    return cases, result
 
 
 def prepare(directory: Path, *, committed: bool = False, hook: bool = False) -> Case:
@@ -281,35 +255,11 @@ def prepare(directory: Path, *, committed: bool = False, hook: bool = False) -> 
     changes = diff(stored.approved.snapshot, snapshot) if stored.approved else ""
     installed = snapshot.pkgbase in facts.installed_pkgbases()
     found = facts.find_facts(snapshot, stored.approved, changes, people, installed=installed)
-    about: list[str] = []
+    about: tuple[str, ...] = ()
     if not stored.approved and not installed:
-        if hook:
-            needed = facts.needed_by(snapshot, directory.resolve().parent)
-            if needed is not None:
-                about.append(why_here(needed, snapshot.pkgbase))
-        if info:
-            about.append(standing(info))
-    return Case(snapshot, stored, people, changes, found, tuple(about))
-
-
-def why_here(needed: dict[str, str], pkgbase: str) -> str:
-    if not needed:
-        return "No other package in paru's cache lists it, so it is probably one you asked for."
-    names = [clone if name == pkgbase else f"{clone} (as {name})" for clone, name in needed.items()]
-    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-    return f"In paru's cache, these list it as a dependency: {', '.join(names[:5])}{more}"
-
-
-def standing(info: aur.Info) -> str:
-    """Describe a package's standing on the AUR. A hijacked one can look just as good."""
-    parts = [f"maintained by {', '.join(info.maintainers) or 'nobody'}"]
-    if info.submitted is not None:
-        parts.append(f"first submitted {datetime.fromtimestamp(info.submitted, UTC).date()}")
-    if info.modified is not None:
-        parts.append(f"last updated {datetime.fromtimestamp(info.modified, UTC).date()}")
-    if info.votes is not None:
-        parts.append(f"{info.votes} votes")
-    return f"On the AUR: {', '.join(parts)}"
+        # Only in the hook is the directory sure to be in paru's cache.
+        about = newcomer.describe(snapshot, info, directory.resolve().parent if hook else None)
+    return Case(snapshot, stored, people, changes, found, about)
 
 
 def ask_claude(case: Case, config: Config) -> Review:
@@ -334,7 +284,7 @@ def judge(case: Case, review: Review) -> bool:
     only_new = review.complete and reasons == {("fact", "first-install")}
     verdict = {Level.NOTE: "looks fine", Level.ASK: "needs your decision", Level.BLOCK: "BLOCKED"}
     text = "nothing suspicious found, but it is new here" if only_new else verdict[level]
-    say(f"{case.name}: {text}", {Level.NOTE: "32"}.get(level, terminal.COLOURS[level]))
+    say(f"{case.name}: {text}", GREEN if level is Level.NOTE else COLOURS[level])
     terminal.show(case.facts, review)
     for line in case.about:
         say(f"  {line}")
@@ -356,7 +306,7 @@ def choose(question: str, case: Case) -> str:
 
 
 def build_once(name: str) -> bool:
-    """Let the user build without a review. Nothing is stored, so the next run asks again."""
+    """Ask whether to build without a review."""
     say("This is not a pass. A package can make its review fail on purpose.")
     question = f'To build it once without a review, type "{name}": '
     return bool(name) and ask(question) == name
@@ -365,12 +315,6 @@ def build_once(name: str) -> bool:
 def unchanged(directory: Path, case: Case) -> None:
     if read_snapshot(directory).digest != case.snapshot.digest:
         raise SnapshotError("the files changed during the review")
-
-
-def remember(case: Case, review: Review) -> None:
-    if case.snapshot.is_aur:
-        approval = state.approve(case.snapshot, review, case.facts, case.maintainers)
-        state.save(case.snapshot.pkgbase, approval)
 
 
 def how_to_skip(names: list[str]) -> None:

@@ -23,6 +23,13 @@ class TempCase(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.temp = Path(temporary.name)
 
+    def script(self, name: str, text: str) -> Path:
+        """Write a program that stands in for a real one."""
+        path = self.temp / name
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+        return path
+
     def assert_gone(self, pid: int) -> None:
         """Wait until a process ended. A container may never clear away the dead one."""
         for _ in range(100):
@@ -47,7 +54,7 @@ class PackageCase(TempCase):
         self.git("remote", "add", "origin", "https://aur.archlinux.org/demo")
         self.write("PKGBUILD", PKGBUILD)
 
-    def git(self, *args: str, stdin: str = "") -> str:
+    def git(self, *args: str, stdin: str = "", where: Path | None = None) -> str:
         env = {
             "PATH": "/usr/bin",
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -55,11 +62,14 @@ class PackageCase(TempCase):
             **{f"GIT_{who}_NAME": "Test" for who in ("AUTHOR", "COMMITTER")},
             **{f"GIT_{who}_EMAIL": "test@example.com" for who in ("AUTHOR", "COMMITTER")},
         }
-        command = ["/usr/bin/git", "-C", str(self.dir), *args]
+        command = ["/usr/bin/git", "-C", str(where or self.dir), *args]
         result = subprocess.run(
             command, env=env, input=stdin, check=True, capture_output=True, text=True
         )
         return result.stdout
+
+    def set_origin(self, url: str, where: Path | None = None) -> None:
+        self.git("remote", "set-url", "origin", url, where=where)
 
     def write(self, path: str, data: bytes) -> Path:
         """Write a file and track it."""

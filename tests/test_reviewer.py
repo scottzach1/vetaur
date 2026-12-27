@@ -73,9 +73,7 @@ class RunClaude(TempCase):
     """Replaces Claude with a script that records how it was started."""
 
     def stub(self, script: str) -> None:
-        path = self.temp / "claude"
-        path.write_text(f"#!/bin/sh\ncd '{self.temp}'\n{script}\n")
-        path.chmod(0o755)
+        path = self.script("claude", f"cd '{self.temp}'\n{script}")
         patch = mock.patch.object(reviewer, "CLAUDE", str(path))
         patch.start()
         self.addCleanup(patch.stop)
@@ -207,13 +205,12 @@ class RunClaude(TempCase):
         (package / ".claude").mkdir(parents=True)
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(package)
-        path = self.temp / "claude"
-        path.write_text(
-            f"#!/bin/sh\npwd >'{self.temp}/cwd'; ls -A >'{self.temp}/files'\n"
+        path = self.script(
+            "claude",
+            f"pwd >'{self.temp}/cwd'; ls -A >'{self.temp}/files'\n"
             f"stat -c %a . >'{self.temp}/mode'; env >'{self.temp}/env'\n"
-            f"printf '%s\\n' \"$@\" >'{self.temp}/args'; echo '{envelope(ANSWER)}'\n"
+            f"printf '%s\\n' \"$@\" >'{self.temp}/args'; echo '{envelope(ANSWER)}'",
         )
-        path.chmod(0o755)
         hostile = {"TMPDIR": ".", "NODE_OPTIONS": "--require=./x.js", "HTTPS_PROXY": "http://p"}
         with (
             mock.patch.object(reviewer, "CLAUDE", str(path)),
