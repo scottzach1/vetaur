@@ -25,9 +25,10 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from vetaur.cli import load_config
+from vetaur.diffs import diff
 from vetaur.facts import find_facts
 from vetaur.model import Entry, Level, NotReviewedError, Review, Snapshot
-from vetaur.package import GIT, GIT_ENV, diff, digest, read_snapshot
+from vetaur.package import GIT, GIT_ENV, digest, read_snapshot
 from vetaur.reviewer import build_prompt, review, stop
 from vetaur.state import approve
 

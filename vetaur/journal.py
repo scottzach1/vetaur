@@ -5,7 +5,8 @@ import syslog
 
 from vetaur import version
 from vetaur.model import Finding, Level, Review, Snapshot
-from vetaur.package import srcinfo, visible_name
+from vetaur.package import srcinfo
+from vetaur.text import visible_name
 
 MAX_TEXT = 500
 INFO, NOTICE, WARNING = syslog.LOG_INFO, syslog.LOG_NOTICE, syslog.LOG_WARNING

@@ -7,11 +7,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+from vetaur.diffs import TOO_SLOW
 from vetaur.model import Entry, Finding, Level, Snapshot, SnapshotError
 from vetaur.package import (
-    BLANK,
     PKGBASE,
-    TOO_SLOW,
     aur_pkgbase,
     critical_paths,
     describe,
@@ -19,9 +18,9 @@ from vetaur.package import (
     is_binary,
     read_srcinfo,
     srcinfo,
-    visible_name,
 )
 from vetaur.state import Approval
+from vetaur.text import BLANK, decode, is_invalid, visible_name
 
 PACMAN = Path("/var/lib/pacman/local")
 AGENT_FILES = {".claude", "CLAUDE.md", "AGENTS.md", ".mcp.json", ".envrc", ".vscode"}
@@ -167,7 +166,7 @@ def _shorten(text: str) -> str:
     """Cut a long line down to the part around its first odd character."""
     if len(text) <= MAX_LINE:
         return visible_name(text)
-    odd = (i for i, c in enumerate(text) if c == "\0" or _is_invisible(c) or _is_invalid(c))
+    odd = (i for i, c in enumerate(text) if c == "\0" or _is_invisible(c) or is_invalid(c))
     start = max(0, next(odd, 0) - MAX_LINE // 2)
     end = start + MAX_LINE
     before, after = "..." if start else "", "..." if end < len(text) else ""
@@ -193,15 +192,15 @@ def _odd_lines(snapshot: Snapshot) -> Iterator[Key]:
     for entry in snapshot.entries:
         if any(_is_invisible(c) or unicodedata.category(c) == "Cc" for c in entry.path):
             yield "hidden-text", entry.path, "the file name"
-        if any(map(_is_invalid, entry.path)):
+        if any(map(is_invalid, entry.path)):
             yield "invalid-utf8", entry.path, "the file name"
         if is_binary(entry, critical):
             continue
-        for line in entry.data.decode("utf-8", "surrogateescape").split("\n"):
+        for line in decode(entry.data).split("\n"):
             if entry.path in critical:
                 if "\0" in line:
                     yield "nul-byte", entry.path, line
-                if any(map(_is_invalid, line)):
+                if any(map(is_invalid, line)):
                     yield "invalid-utf8", entry.path, line
             if not line.isascii() and any(map(_is_invisible, line)):
                 # Two codes, so that a file which starts to run is not already known.
@@ -214,10 +213,6 @@ def _is_invisible(char: str) -> bool:
     if char in " \ufe0f":
         return False
     return unicodedata.category(char) in {"Cf", "Zs", "Zl", "Zp"} or ord(char) in BLANK
-
-
-def _is_invalid(char: str) -> bool:
-    return "\udc80" <= char <= "\udcff"
 
 
 def _agent_files(snapshot: Snapshot) -> Iterator[Key]:

@@ -1,29 +1,23 @@
-"""Reads and compares package files without running anything from them."""
+"""Reads package files without running anything from them."""
 
-import difflib
 import hashlib
 import os
 import posixpath
 import re
 import stat
 import subprocess
-import unicodedata
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from vetaur.model import Entry, Snapshot, SnapshotError
+from vetaur.text import decode, is_invalid, visible_name, visible_text
 
 MAX_TEXT = 256 * 1024
 MAX_BINARY = 2 * 1024 * 1024
 MAX_FILES = 1000
-# Line comparisons allowed for one package. A file built to be slow could keep
-# difflib busy for minutes.
-MAX_WORK = 10_000_000
 
 AUR = "https://aur.archlinux.org/"
 SPACE = " \t\r\v\f"
-TOO_SLOW = "(too slow to match up lines, so all of both versions follows)"
-ESCAPE = re.compile(r"<(?=U\+|0x)")
 ORIGIN = "remote.origin.url"
 PKGBASE = re.compile(r"[a-z0-9][a-z0-9.+_-]*")
 MODES = {"100644": False, "100755": True}
@@ -40,15 +34,6 @@ GIT_ENV = {
     "GIT_OPTIONAL_LOCKS": "0",
     "GIT_TERMINAL_PROMPT": "0",
 }
-
-# Characters that show as nothing, or as a space, but are not in a category that
-# `visible` already escapes.
-BLANK = {
-    *(0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0),
-    *(*range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0000, 0xE1000)),
-    *(0x2065, *range(0xFFF0, 0xFFF9)),  # Not assigned, but defined to be invisible.
-}
-ESCAPED = {"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs"}
 
 
 def read_snapshot(directory: Path, *, committed: bool = False) -> Snapshot:
@@ -116,7 +101,7 @@ def srcinfo(entries: Iterable[Entry]) -> list[tuple[str, str]]:
         line.partition("=")
         for entry in entries
         if entry.path == ".SRCINFO"
-        for line in _decode(entry.data).split("\n")
+        for line in decode(entry.data).split("\n")
     ]
     return [(key.strip(SPACE), value.strip(SPACE)) for key, equals, value in lines if equals]
 
@@ -128,65 +113,9 @@ def is_binary(entry: Entry, critical: frozenset[str]) -> bool:
     """
     if entry.path in critical:
         return False
-    text = _decode(entry.data)
-    odd = sum(c == "\0" or "\udc80" <= c <= "\udcff" for c in text)
+    text = decode(entry.data)
+    odd = sum(c == "\0" or is_invalid(c) for c in text)
     return odd * 10 > len(entry.data)
-
-
-def visible(text: str) -> str:
-    """Show control, invisible and undecodable characters as escapes.
-
-    Text that already looks like an escape is escaped too, so that no two
-    different texts look the same.
-    """
-    return harmless(ESCAPE.sub(_escape("<"), text))
-
-
-def harmless(text: str) -> str:
-    """Escape hidden characters only. For text that may already hold escapes."""
-    return "".join(c if c in "\n\t " or not _is_hidden(c) else _escape(c) for c in text)
-
-
-def visible_name(path: str) -> str:
-    """Show a path on one line."""
-    return visible(path).replace("\n", _escape("\n")).replace("\t", _escape("\t"))
-
-
-def visible_text(data: bytes) -> str:
-    return visible(_decode(data))
-
-
-def diff(old: Snapshot, new: Snapshot) -> str:
-    """Describe every difference between two snapshots."""
-    before = {e.path: e for e in old.entries}
-    after = {e.path: e for e in new.entries}
-    old_critical, new_critical = critical_paths(old.entries), critical_paths(new.entries)
-    out: list[str] = []
-    budget = _Budget()
-    critical = old_critical | new_critical
-
-    def order(path: str) -> tuple[bool, bool, bytes]:
-        # What matters most goes first, so other files cannot use up its budget.
-        return path != "PKGBUILD", path not in critical, os.fsencode(path)
-
-    for path in sorted(before.keys() | after.keys(), key=order):
-        a, b = before.get(path), after.get(path)
-        if a == b:
-            continue
-        name = visible_name(path)
-        out.append(f"=== {name}: {'added' if a is None else 'deleted' if b is None else 'changed'}")
-        if (a is not None and a.executable) != (b is not None and b.executable):
-            out.append(f"executable: {_yes(a)} -> {_yes(b)}")
-        before_text, after_text = a.data if a else b"", b.data if b else b""
-        if a and is_binary(a, old_critical):
-            before_text = b""
-        if b and is_binary(b, new_critical):
-            after_text = b""
-        if before_text != (a.data if a else b"") or after_text != (b.data if b else b""):
-            out.append(f"binary: {describe(a)} -> {describe(b)}")
-        if before_text != after_text:
-            out += _diff_lines(before_text, after_text, budget)
-    return "".join(f"{line}\n" for line in out)
 
 
 def describe(entry: Entry | None) -> str:
@@ -302,82 +231,6 @@ def _git(directory: Path, *args: str) -> bytes:
     except (OSError, subprocess.SubprocessError) as error:
         raise SnapshotError(f"git {args[0]} did not run: {type(error).__name__}") from error
     if result.returncode:
-        reason = visible_name(_decode(result.stderr.strip()[:500]))
+        reason = visible_name(decode(result.stderr.strip()[:500]))
         raise SnapshotError(f"git {args[0]} failed: {reason}")
     return result.stdout
-
-
-def _decode(data: bytes) -> str:
-    """Decode without losing anything: invalid bytes become lone surrogates."""
-    return data.decode("utf-8", "surrogateescape")
-
-
-def _is_hidden(char: str) -> bool:
-    return unicodedata.category(char) in ESCAPED or ord(char) in BLANK
-
-
-def _escape(char: str) -> str:
-    code = ord(char)
-    return f"<0x{code - 0xDC00:02X}>" if 0xDC80 <= code <= 0xDCFF else f"<U+{code:04X}>"
-
-
-def _yes(entry: Entry | None) -> str:
-    return "none" if entry is None else "yes" if entry.executable else "no"
-
-
-def _lines(data: bytes) -> list[str]:
-    # Not splitlines(), which also splits on characters that Bash does not.
-    return _decode(data).split("\n") if data else []
-
-
-class _Budget:
-    """Counts line comparisons, across every file of a package."""
-
-    def __init__(self) -> None:
-        self.left = MAX_WORK
-
-
-class _TooSlowError(Exception):
-    pass
-
-
-class _Matcher(difflib.SequenceMatcher[str]):
-    """Stops when the budget runs out. Counting, unlike a clock, is repeatable."""
-
-    a: list[str]
-    b2j: dict[str, list[int]]  # Where each line occurs in b.
-
-    def __init__(self, a: list[str], b: list[str], budget: _Budget) -> None:
-        super().__init__(None, a, b)
-        self.budget = budget
-
-    def find_longest_match(
-        self, alo: int = 0, ahi: int | None = None, blo: int = 0, bhi: int | None = None
-    ) -> difflib.Match:
-        # difflib looks at every place in b where each of these lines occurs.
-        self.budget.left -= sum(1 + len(self.b2j.get(line, ())) for line in self.a[alo:ahi])
-        if self.budget.left < 0:
-            raise _TooSlowError
-        return super().find_longest_match(alo, ahi, blo, bhi)
-
-
-def _diff_lines(old: bytes, new: bytes, budget: _Budget) -> Iterator[str]:
-    """Compare the real content, and escape only what is shown.
-
-    The last line is empty when the file ends in a newline, so a missing one also
-    shows up.
-    """
-    a, b = _lines(old), _lines(new)
-    try:
-        groups = list(_Matcher(a, b, budget).get_grouped_opcodes())
-    except _TooSlowError:
-        yield TOO_SLOW
-        groups = [[("replace", 0, len(a), 0, len(b))]]
-    for group in groups:
-        yield f"@@ old line {group[0][1] + 1}, new line {group[0][3] + 1} @@"
-        for tag, a1, a2, b1, b2 in group:
-            if tag == "equal":
-                yield from (f" {visible(line)}" for line in a[a1:a2])
-            else:
-                yield from (f"-{visible(line)}" for line in a[a1:a2])
-                yield from (f"+{visible(line)}" for line in b[b1:b2])

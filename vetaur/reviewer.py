@@ -24,15 +24,9 @@ from vetaur.model import (
     as_str,
     load_json,
 )
-from vetaur.package import (
-    critical_paths,
-    describe,
-    harmless,
-    is_binary,
-    visible_name,
-    visible_text,
-)
+from vetaur.package import critical_paths, describe, is_binary
 from vetaur.state import Approval
+from vetaur.text import harmless, visible_name, visible_text
 
 CLAUDE = "/usr/bin/claude"
 TIMEOUT = 180

@@ -11,11 +11,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vetaur import aur, facts, journal, reviewer, state, terminal, version
+from vetaur.diffs import diff
 from vetaur.journal import INFO, NOTICE, WARNING, record
 from vetaur.model import Finding, Level, NotReviewedError, Review, Snapshot, SnapshotError, decide
-from vetaur.package import PKGBASE, aur_pkgbase, diff, read_snapshot, srcinfo, visible_name
+from vetaur.package import PKGBASE, aur_pkgbase, read_snapshot, srcinfo
 from vetaur.state import State
 from vetaur.terminal import ask, say
+from vetaur.text import visible_name
 
 USAGE = """\
 usage: vetaur [--hook] DIR      review one package

@@ -4,10 +4,10 @@ import unittest
 from unittest import mock
 
 from tests.helpers import PKGBUILD, TempCase, snapshot
-from vetaur import facts, package
+from vetaur import diffs, facts
+from vetaur.diffs import diff
 from vetaur.facts import find_facts
 from vetaur.model import Finding, Level, Review
-from vetaur.package import diff
 from vetaur.state import approve
 
 ME = ("me",)
@@ -169,9 +169,9 @@ class Content(unittest.TestCase):
 
     def test_diff_that_ran_out_of_budget(self) -> None:
         old = {"PKGBUILD": b"a\nb\nc\n"}
-        with mock.patch.object(package, "MAX_WORK", 1):
+        with mock.patch.object(diffs, "MAX_WORK", 1):
             self.assertIn("diff-too-slow", check({"PKGBUILD": b"a\nx\nc\n"}, old))
-        forged = package.TOO_SLOW.encode() + b"\n"
+        forged = diffs.TOO_SLOW.encode() + b"\n"
         self.assertEqual(check({"PKGBUILD": b"a\n" + forged}, old), {})
 
 
