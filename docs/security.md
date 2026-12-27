@@ -31,8 +31,8 @@ vetaur does **not**:
 - **Review upstream software.** Downloaded source archives, prebuilt binaries, and
   `-git` commit movement are outside scope.
 - **Protect against code already running as your user.** Any process running as your
-  user can edit vetaur's state, config, installed code, or `paru.conf`, or write to the
-  system journal.
+  user can edit vetaur's state, config, or `paru.conf`, write to the system journal, or
+  edit vetaur's code when it runs from a clone. The package's code belongs to root.
 
 ## Isolation
 
@@ -122,12 +122,14 @@ Network requests:
   `https://aur.archlinux.org/rpc/v5/info` with at most 20 validated names in total
   (`pkgbase` included, plus `pkgname` values from `.SRCINFO`), using a 10-second
   timeout, a 1 MiB reply cap, and Python's default User-Agent.
-- **vetaur's Git origin (GitHub by default):** on `version`, `prime`, and reviews of
-  changed packages, `git ls-remote origin refs/heads/main` checks whether a newer commit
-  exists (5-second timeout; nothing is fetched or pulled).
+- **vetaur's Git origin (GitHub by default), only when it runs from a clone:** on
+  `version`, `prime`, and reviews of changed packages,
+  `git ls-remote origin refs/heads/main` checks whether a newer commit exists (5-second
+  timeout; nothing is fetched or pulled).
 - **Unchanged approved packages:** in the hook or a single-package review, no network
-  calls are made, and nothing is written except one line in the journal. (`vetaur prime`
-  still checks vetaur's Git origin once at the start for a newer version.)
+  calls are made, and nothing is written except one line in the journal. (In a clone,
+  `vetaur prime` still checks vetaur's Git origin once at the start for a newer
+  version.)
 
 ## Known limits
 
@@ -149,5 +151,8 @@ Network requests:
 - **Reused downloads and `SKIP` checksums.** `makepkg` reuses downloaded files left in
   the package directory, and sources with `SKIP` checksums are not verified by
   `makepkg`. Planting a local file requires code already running as your user.
+- **A stranger could publish a `vetaur` on the AUR.** The real one is not there. Unless
+  `IgnorePkg = vetaur` is set in `/etc/pacman.conf`, paru offers such a package as an
+  update, and vetaur does not flag it as new because the name is already installed.
 - **Binaries can still be approved unseen.** Binary files are flagged with
   `binary-changed`, but a user can still approve them through the explicit question.

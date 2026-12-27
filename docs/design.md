@@ -307,7 +307,7 @@ parent too.
 vetaur [--hook] DIR      review one package
 vetaur prime DIR...      review many AUR clones to create baselines outside paru
 vetaur forget PKGBASE    drop stored approval and review
-vetaur version           show the installed version and whether there is a newer one
+vetaur version           show the installed version and whether there is a newer one (clone only)
 ```
 
 `prime` runs up to 3 Claude calls in parallel, then presents any non-pass results one by
@@ -322,19 +322,21 @@ only one `PreBuildCommand`:
 
 ```ini
 [bin]
-PreBuildCommand = /usr/local/bin/vetaur --hook .
+PreBuildCommand = /usr/bin/vetaur --hook .
 ```
 
 - **Log:** each decision writes one line to syslog under the identifier `vetaur`
   (`LOG_AUTHPRIV`), recording the outcome (approved, refused, not reviewed, allowed once
   without a review, unchanged, forgotten, stopped, or failed), package name, version,
   first 16 hex digits of the file digest, findings above `NOTE`, Claude's summary,
-  model/effort (on approval), and installed vetaur commit. Refusals, failures, and
-  builds without a review use `WARNING` priority.
+  model/effort (on approval), and installed vetaur commit (`unknown` when
+  installed from the package). Refusals, failures, and builds without a review use
+  `WARNING` priority.
 - **Updates:** `version`, `prime`, and reviews of changed packages compare `HEAD` with
   `origin`'s `refs/heads/main` via `git ls-remote` (5-second timeout) and print a notice
   when behind. vetaur never updates itself automatically: new code for a security tool
-  should arrive only when the user pulls it.
+  should arrive only when the user pulls it. The packaged v0.1.0 has no Git clone to
+  compare, so it cannot tell.
 - **Configuration:** `${XDG_CONFIG_HOME:-~/.config}/vetaur/config.toml` accepts only
   `model` (default `"opus"`) and `effort` (default `"medium"`, one of `low`, `medium`,
   `high`, `xhigh`, `max`). Unknown keys are an error. There is no option to skip

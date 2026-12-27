@@ -1,6 +1,6 @@
 #!/bin/bash
-# Makes two packages, installs their first version, follows the install steps of the
-# README, and then publishes an update of each. Runs as root in the container.
+# Makes two packages, installs their first version, sets up vetaur from a clone, and
+# then publishes an update of each. Runs as root in the container.
 set -euo pipefail
 
 # Usage: publish NAME VERSION DESCRIPTION OUTPUT <BODY. Adds a version of a program that

@@ -55,12 +55,12 @@ works with or without it.*
   of its own to a request, which vetaur does not control.
 - **`aur.archlinux.org`:** package names are looked up to check maintainers (and to show
   age and votes for a new package; those are not sent to Claude).
-- **GitHub (vetaur's own Git origin):** `git ls-remote` checks `main` for a newer
-  version of vetaur. Nothing is fetched or installed.
+- **GitHub (vetaur's own Git origin):** only when vetaur runs from a clone,
+  `git ls-remote` checks `main` for a newer version. Nothing is fetched or installed.
 
 In the hook or a single-package review, an unchanged approved package makes no network
-calls and costs nothing (`vetaur prime` still checks GitHub once at the start for a
-newer version of vetaur).
+calls and costs nothing (in a clone, `vetaur prime` still checks GitHub once at the
+start for a newer version of vetaur).
 
 A review runs once per changed package, and took 3 to 14 seconds in the test runs below.
 Rerunning on the same files with the same settings reuses the stored review. Each call
@@ -117,32 +117,23 @@ and will fail.
 
 ## Installing
 
-The steps below were checked in a clean Arch Linux container, using a local clone in
-place of GitHub.
-
-1. Clone the repository:
+1. Download the package and install it. Pacman installs Python and Git with it if they
+   are missing:
 
 ```sh
-git clone https://github.com/scottzach1/vetaur.git ~/.local/share/vetaur
+curl -fLO https://github.com/scottzach1/vetaur/releases/latest/download/vetaur-any.pkg.tar.zst
+sudo pacman -U vetaur-any.pkg.tar.zst
 ```
 
-2. Link the launcher onto your `PATH`:
+2. Add `IgnorePkg = vetaur` under `[options]` in `/etc/pacman.conf`. vetaur is not on the
+   AUR, and without this line paru would offer you any package that somebody else
+   publishes there under that name as an update. The commands above still update vetaur.
 
-```sh
-sudo ln -s ~/.local/share/vetaur/bin/vetaur /usr/local/bin/vetaur
-```
-
-3. Check that it runs:
-
-```sh
-vetaur version
-```
-
-4. Add the hook to `~/.config/paru/paru.conf`:
+3. Add the hook to `~/.config/paru/paru.conf`:
 
 ```ini
 [bin]
-PreBuildCommand = /usr/local/bin/vetaur --hook .
+PreBuildCommand = /usr/bin/vetaur --hook .
 ```
 
 > [!WARNING]
@@ -151,7 +142,7 @@ PreBuildCommand = /usr/local/bin/vetaur --hook .
 > applying. If the file already has a `[bin]` section, put `PreBuildCommand` inside it.
 > paru runs only one `PreBuildCommand`.
 
-5. Optionally, review and approve the installed packages already in paru's cache (one
+4. Optionally, review and approve the installed packages already in paru's cache (one
    Claude call per package; asks about anything that is not a plain pass, skips
    uninstalled clones, and installs nothing):
 
@@ -159,23 +150,44 @@ PreBuildCommand = /usr/local/bin/vetaur --hook .
 vetaur prime ~/.cache/paru/clone/*
 ```
 
-### Updating
+To build the package yourself instead of downloading it:
 
 ```sh
-git -C ~/.local/share/vetaur pull
+git clone https://github.com/scottzach1/vetaur.git
+cd vetaur/packaging && makepkg -si
 ```
 
-vetaur notifies you when a newer version is available and, on purpose, never updates
-itself.
+### Moving from a clone
+
+If you installed vetaur as a clone with a link in `/usr/local/bin`, do this in order, so
+that paru never calls a command that is gone. Approvals and settings are kept.
+
+1. Install the package and set `IgnorePkg`, as in steps 1 and 2 above.
+2. In `~/.config/paru/paru.conf`, change the line to
+   `PreBuildCommand = /usr/bin/vetaur --hook .`
+3. Remove the old link and clone. The link would otherwise come first in `PATH`:
+
+```sh
+sudo rm /usr/local/bin/vetaur
+rm -rf ~/.local/share/vetaur
+```
+
+### Updating
+
+vetaur is not on the AUR. Refuse any update to it that paru offers from there.
+
+`pacman -Syu` does not update vetaur, and the packaged v0.1.0 cannot tell you about a
+newer version. Look at the [releases](https://github.com/scottzach1/vetaur/releases),
+compare with `pacman -Q vetaur`, and install the new package with the same two commands.
 
 ### Uninstalling
 
 Remove the `PreBuildCommand` line from `~/.config/paru/paru.conf` **first**, or paru
-will refuse every AUR build because the command is missing. Then remove vetaur's files:
+will refuse every AUR build because the command is missing. Then:
 
 ```sh
-sudo rm /usr/local/bin/vetaur
-rm -rf ~/.local/share/vetaur ~/.local/state/vetaur ~/.config/vetaur
+sudo pacman -R vetaur  # and remove it from IgnorePkg in /etc/pacman.conf
+rm -rf ~/.local/state/vetaur ~/.config/vetaur
 ```
 
 If `XDG_STATE_HOME` or `XDG_CONFIG_HOME` is set, the `vetaur` directories are there
@@ -213,10 +225,12 @@ If another package depends on it, ignore that package too.
 vetaur [--hook] DIR      review one package (--hook is used by paru)
 vetaur prime DIR...      review many AUR clones to create baselines ahead of updates
 vetaur forget PKGBASE    remove the stored approval and stored review for a package
-vetaur version           show the installed version and check for a newer one
+vetaur version           show the commit and check for a newer one (clone only)
 ```
 
 Exit codes: `0` allowed, `1` refused, `2` not reviewed, `3` usage or config error.
+
+From the package, `vetaur version` prints `unknown`; use `pacman -Q vetaur` instead.
 
 ### Log
 

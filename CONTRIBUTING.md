@@ -7,7 +7,7 @@ Contributions, bug reports, and reports of wrong verdicts are welcome.
 Open an issue on GitHub and include:
 
 - the command you ran and the full output;
-- the output of `vetaur version`;
+- the output of `pacman -Q vetaur`, or of `vetaur version` in a clone;
 - the relevant lines from `journalctl -t vetaur`;
 - your `~/.config/vetaur/config.toml`, if you changed the defaults.
 
@@ -23,7 +23,7 @@ If vetaur flags a safe package (false alarm) or misses a malicious one, open a G
 issue with:
 
 - the AUR package name and commit (or the relevant build files);
-- the output of `vetaur version` and the `model` and `effort` you used;
+- the version, as above, and the `model` and `effort` you used;
 - the verdict and summary vetaur printed.
 
 If a missed package relies on a general way to trick vetaur or bypass its checks, report
@@ -32,6 +32,9 @@ it privately via [SECURITY.md](SECURITY.md) instead.
 ## Development setup and testing
 
 vetaur runs on Python 3.14 using only the standard library; there is no build step.
+`bin/vetaur` runs straight from a clone. To use your clone in paru, link it with
+`sudo ln -s "$PWD/bin/vetaur" /usr/local/bin/vetaur` and put
+`/usr/local/bin/vetaur --hook .` in `PreBuildCommand`.
 
 1. Clone the repository and enable the commit message hook:
 

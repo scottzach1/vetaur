@@ -22,7 +22,7 @@ vetaur or bypass its checks behind it.
 
 ## Supported versions
 
-Only the latest version on `main` is supported.
+Only the latest release and `main` are supported.
 
 ## More
 
