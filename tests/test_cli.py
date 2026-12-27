@@ -144,8 +144,11 @@ class Hook(CliCase):
 
     def test_other_package_than_paru_builds(self) -> None:
         self.env["PKGBASE"] = "other"
+        self.state.parent.mkdir(parents=True)
+        self.state.write_text("{")  # Would be the error, if it got as far as that.
         code, output = self.run_cli(typed=("demo\n",))
         self.assertEqual((code, self.count()), (2, 0), output)
+        self.assertIn("not the package that paru is about to build", output)
 
     def test_package_outside_the_aur(self) -> None:
         self.set_origin("https://example.org/demo")
