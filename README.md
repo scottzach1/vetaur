@@ -1,55 +1,248 @@
-# vetaur
+<h1 align="center">
+  <img src="docs/media/banner.webp" alt="vetaur: Claude reviews AUR files before paru builds">
+</h1>
 
-Has Claude review an AUR package's build files before anything in the package
-runs, then allows or blocks the build. It hooks into paru.
+<p align="center">
+  <a href="https://github.com/scottzach1/vetaur/actions/workflows/checks.yml"><img src="https://github.com/scottzach1/vetaur/actions/workflows/checks.yml/badge.svg?branch=main" alt="Checks"></a>
+  <a href="https://github.com/scottzach1/vetaur/actions/workflows/tests.yml"><img src="https://github.com/scottzach1/vetaur/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/scottzach1/vetaur/releases"><img src="https://img.shields.io/github/v/release/scottzach1/vetaur" alt="Latest version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/scottzach1/vetaur" alt="Licence"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.14%2B-blue" alt="Python 3.14 or later"></a>
+</p>
 
-**Status:** early development. It works, and let none of 12 planted attacks pass in a first
-[measurement](docs/DESIGN.md#9-testing), but those are of known kinds.
+vetaur is a small command line tool for Arch Linux. It hooks into
+[paru](https://github.com/Morganamilo/paru) and has
+[Claude Code](https://claude.com/claude-code) review an AUR package's build files before
+`makepkg` runs anything from the package, then allows, asks about, or blocks the build.
+It is for people who use paru, already have a Claude Code account, and want an extra
+check for hijacked or tampered AUR packaging.
 
-It needs Python 3.14, Git and [Claude Code](https://claude.com/claude-code), signed
-in. It has no other dependencies.
+<p align="center">
+  <img src="docs/media/demo.webp" alt="Terminal recording of paru running vetaur on two made-up packages. An update to paperlamp looks fine and builds without a question. An update to lanternfish adds a line that downloads and runs a script, so vetaur blocks it; the user does not type its name, so it is refused and nothing is built.">
+</p>
 
-## Use
+*The packages in the recording are made up and the answers are Claude's own. The timing
+is adjusted: waiting is shortened, and "looks fine" stays on screen a little longer than
+in reality, where `makepkg` starts right away. paru's own review screen is switched off
+(`SkipReview`) to keep the recording short; vetaur does not replace that screen and
+works with or without it.*
 
-Link `bin/vetaur` into a directory on your `PATH`, and add this to
-`~/.config/paru/paru.conf`:
+## What it does
+
+- **Hooks into paru before `makepkg` runs** for AUR packages, working with or without
+  paru's own review screen.
+- **Focuses on what changed.** Approved versions are saved so updates are diffed against
+  them, and unchanged packages pass immediately.
+- **Runs automatic checks first** for NUL bytes, hidden characters, invalid UTF-8,
+  coding-agent or editor configs (`.claude`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`,
+  `.envrc`, `.vscode`), maintainer changes, new packages, new download origins, new
+  install scripts or hooks, changed binaries, and slow-to-diff files. Claude can raise a
+  concern, never overrule an automatic check.
+- **Reviews every tracked file in full** (no partial reviews; refuses symlinks,
+  submodules, or oversized packages) and runs Claude in an empty directory with tools
+  disabled.
+- **Fails closed.** Any error or timeout blocks the build unless you override on a
+  terminal. Every decision is logged to the system journal. Python 3.14 standard library
+  only.
+
+### What is sent where, and what it costs
+
+- **Anthropic (through your own Claude Code account):** the text of every file tracked
+  in the package's repository, the package name, the AUR usernames of its maintainers,
+  the results of the automatic checks, the diff since your last approval (if any), and
+  the findings you accepted before. Binaries are sent only as name, executable flag,
+  size, and SHA-256 hash. Nothing else from your computer is sent.
+- **`aur.archlinux.org`:** package names are looked up to check maintainers (and to show
+  age and votes for a new package; those are not sent to Claude).
+- **GitHub (vetaur's own Git origin):** `git ls-remote` checks `main` for a newer
+  version of vetaur. Nothing is fetched or installed.
+
+In the hook or a single-package review, an unchanged approved package makes no network
+calls and costs nothing (`vetaur prime` still checks GitHub once at the start for a
+newer version of vetaur).
+
+A review runs once per changed package and takes 3 to 14 seconds. Rerunning on the same
+files with the same settings reuses the stored review. Each call counts towards your
+Claude plan or API bill: trial calls for packages of 2 to 64 KB reported $0.03 to $0.24
+with the default model (`opus` at `medium` effort).
+
+## Status and known limits
+
+vetaur is new. The first version was finished on 26 December 2026, and so far only its
+author has used it, on one computer.
+
+In one test run each with `opus` at `medium` effort:
+
+- **12 planted attacks** added as updates to approved packages: 11 blocked, 1 turned
+  into a question (moving a source to another GitHub account while keeping its
+  checksum), none passed.
+- **29 real AUR packages** without an approved version: 28 passed, 1 asked (about
+  Spotify's binary signing key).
+- **The latest updates of all 29 packages:** all 29 passed.
+
+The planted attacks were all reconstructions of known kinds, so one run does not show
+how well subtler or unfamiliar attacks are caught.
+
+Main limits:
+
+- **A pass is not proof of safety.** Only the AUR packaging files are reviewed, not the
+  upstream software, archives, prebuilt binaries, or `-git` commits they download.
+- **Claude can be wrong or tricked.** Automatic checks reduce this risk but do not
+  remove it.
+- **Earlier builds can affect later ones.** paru runs all hooks first and then builds
+  packages one by one, so an already approved malicious package built earlier in the
+  same run could alter a later package before it builds.
+- **Local builds and direct `makepkg` are not covered.** For `paru -B` and PKGBUILD
+  repositories, paru runs `makepkg --printsrcinfo` before the hook, running top-level
+  `PKGBUILD` code (vetaur warns when this happens). Direct `makepkg` bypasses the hook.
+- **GitHub fork commits keep the original URL.** GitHub serves commits from any fork
+  under the original repository's address.
+
+See [docs/security.md](docs/security.md) for the trust model and full list of limits.
+
+## Requirements
+
+- Arch Linux with `paru` (only tried on Arch Linux itself; derivatives should work, but
+  are untested)
+- Python 3.14 or later (no extra Python packages needed)
+- Git (`/usr/bin/git`)
+- [Claude Code](https://claude.com/claude-code), signed in, at `/usr/bin/claude`
+
+vetaur calls `/usr/bin/claude` directly and never searches `PATH`. The AUR package
+`claude-code` installs it there; Anthropic's own installer does not.
+
+## Installing
+
+The steps below were checked in a clean Arch Linux container, using a local clone in
+place of GitHub.
+
+1. Clone the repository:
+
+```sh
+git clone https://github.com/scottzach1/vetaur.git ~/.local/share/vetaur
+```
+
+2. Link the launcher onto your `PATH`:
+
+```sh
+sudo ln -s ~/.local/share/vetaur/bin/vetaur /usr/local/bin/vetaur
+```
+
+3. Check that it runs:
+
+```sh
+vetaur version
+```
+
+4. Add the hook to `~/.config/paru/paru.conf`:
 
 ```ini
 [bin]
 PreBuildCommand = /usr/local/bin/vetaur --hook .
 ```
 
-paru then has every new or changed AUR package reviewed before it builds. An
-unchanged one costs nothing. To review and approve the
-installed packages in its cache, which installs nothing:
+> [!WARNING]
+> paru reads only one config file. If `~/.config/paru/paru.conf` does not exist yet,
+> start it with `Include = /etc/paru.conf`, or the system-wide settings will stop
+> applying. If the file already has a `[bin]` section, put `PreBuildCommand` inside it.
+> paru runs only one `PreBuildCommand`.
+
+5. Optionally, review and approve the installed packages already in paru's cache (asks
+   about anything that is not a plain pass, skips uninstalled clones, and installs
+   nothing):
 
 ```sh
 vetaur prime ~/.cache/paru/clone/*
 ```
 
-Only the packaging is reviewed, not the software it downloads. A pass means that
-nothing suspicious was found in those files, not that the package is safe.
+### Updating
 
-Every decision goes to the system log:
+```sh
+git -C ~/.local/share/vetaur pull
+```
+
+vetaur notifies you when a newer version is available, but never updates itself on
+purpose.
+
+### Uninstalling
+
+Remove the `PreBuildCommand` line from `~/.config/paru/paru.conf` **first**, or paru
+will refuse every AUR build because the command is missing. Then remove vetaur's files:
+
+```sh
+sudo rm /usr/local/bin/vetaur
+rm -rf ~/.local/share/vetaur ~/.local/state/vetaur ~/.config/vetaur
+```
+
+Past log entries stay in the system journal.
+
+## Using it
+
+When paru builds an AUR package, there are four outcomes:
+
+- **Pass (`looks fine`):** allowed without a question and saved as the new baseline.
+- **Question (`needs your decision`, or `nothing suspicious found, but it is new
+  here`):** asks `y/N` (`y` or `yes` approves and saves the baseline; `?` shows
+  changes). For a new package, also lists dependent clones in paru's cache plus AUR
+  maintainers, dates, and votes.
+- **Block (`BLOCKED`):** refused unless you type the exact package name (`?` shows
+  changes). Allowing it saves it as the new baseline.
+- **Failed review (`was NOT reviewed`):** on a Claude error or timeout, offers
+  `[r]etry`, `[b]uild once anyway`, `?` (changes), or stop; if the package could not be
+  read, only building once or stopping is offered. Building once requires typing the
+  package name, warns that a package can cause failures on purpose, and is never saved
+  as a baseline.
+
+Without a terminal (`/dev/tty`), anything other than a plain pass is refused. Ctrl-C
+and Ctrl-D always mean no.
+
+### Going on without a package
+
+A refusal or failed review stops the whole paru run. vetaur prints the `--ignore` flag
+with every package name from `.SRCINFO` (for example, `paru -Syu --ignore lanternfish`).
+If another package depends on it, ignore that package too.
+
+### Commands
+
+```
+vetaur [--hook] DIR      review one package (--hook is used by paru)
+vetaur prime DIR...      review many AUR clones to create baselines ahead of updates
+vetaur forget PKGBASE    remove the stored approval and stored review for a package
+vetaur version           show the installed version and check for a newer one
+```
+
+Exit codes: `0` allowed, `1` refused, `2` not reviewed, `3` usage or config error.
+
+### Log
 
 ```sh
 journalctl -t vetaur             # everything
-journalctl -t vetaur -p warning  # refused, failed or built without a review
+journalctl -t vetaur -p warning  # refused, not reviewed, unreviewed build, or failed
 ```
 
-vetaur says when there is a newer version, but never updates itself. `vetaur version`
-checks as well.
+### Settings
 
-The model and effort can be set in `~/.config/vetaur/config.toml`:
+Optional settings in `~/.config/vetaur/config.toml` (or
+`$XDG_CONFIG_HOME/vetaur/config.toml`):
 
 ```toml
 model = "opus"
 effort = "medium"
 ```
 
-## More
+- `model` (default `"opus"`): any Claude Code model name made of letters, digits, and
+  `._:/@[]-`, starting with a letter or digit (for example `"opus"`, `"sonnet"`, or
+  `"haiku"`).
+- `effort` (default `"medium"`): `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`.
 
-- [Design](docs/DESIGN.md)
+Unknown keys are an error. There is no option to skip packages or pass on failure.
+Setting `NO_COLOR` disables coloured output.
+
+## Documentation
+
+- [Security model and limits](docs/security.md)
+- [Design](docs/design.md)
+- [Reporting security issues](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 
 ## Licence
