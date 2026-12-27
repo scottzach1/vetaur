@@ -91,13 +91,15 @@ def find_facts(
     return tuple(_merge(keys))
 
 
-def installed_pkgbases() -> frozenset[str]:
-    """Read pacman's own records. The package could claim any name."""
-    names: set[str] = set()
+def installed_pkgbases() -> dict[str, str]:
+    """Return each with its version, from pacman's records. The package could claim any name."""
+    versions: dict[str, str] = {}
     for file in PACMAN.glob("*/desc"):
         lines = file.read_text(errors="replace").split("\n")
-        names.update(b for a, b in itertools.pairwise(lines) if a == "%BASE%")
-    return frozenset(names)
+        fields = dict(itertools.pairwise(lines))
+        if base := fields.get("%BASE%"):
+            versions[base] = fields.get("%VERSION%", "")
+    return versions
 
 
 def _added(
@@ -197,25 +199,30 @@ def _install_scripts(snapshot: Snapshot) -> Iterator[Key]:
 
 
 def _origins(snapshot: Snapshot) -> Iterator[Key]:
-    for source in _sources(snapshot.entries):
+    for source in sources(snapshot.entries):
         yield "source-origin-added", ".SRCINFO", _origin(source.url)
 
 
 def _skipped(snapshot: Snapshot) -> Iterator[Key]:
-    for source in _sources(snapshot.entries):
+    for source in sources(snapshot.entries):
         if not (source.checked or source.name.endswith(SIGNATURES) or VCS.match(source.url)):
             # Without the version, or every update would repeat it.
             name = re.sub(r"[0-9a-f]{7,}|\d+", "*", source.name)
             yield "checksum-skipped", ".SRCINFO", f"{name} from {_origin(source.url)}"
 
 
-class _Source(NamedTuple):
+class Source(NamedTuple):
     name: str
     url: str
-    checked: bool
+    arch: str  # Empty for every architecture.
+    sums: dict[str, str]  # Without those that say SKIP.
+
+    @property
+    def checked(self) -> bool:
+        return bool(self.sums)
 
 
-def _sources(entries: tuple[Entry, ...]) -> Iterator[_Source]:
+def sources(entries: tuple[Entry, ...]) -> Iterator[Source]:
     """Return each download in .SRCINFO, read the way makepkg does."""
     arrays: dict[str, list[str]] = {}
     for key, value in srcinfo(entries):
@@ -224,7 +231,7 @@ def _sources(entries: tuple[Entry, ...]) -> Iterator[_Source]:
         kind, underscore, arch = key.partition("_")
         if kind != "source":
             continue
-        sums = [arrays.get(f"{name}sums{underscore}{arch}", []) for name in SUMS]
+        sums = {name: arrays.get(f"{name}sums{underscore}{arch}", []) for name in SUMS}
         for index, value in enumerate(values):
             # The same tests as get_protocol() and get_filename() in makepkg.
             if "://" not in value and "lp:" not in value:
@@ -233,8 +240,10 @@ def _sources(entries: tuple[Entry, ...]) -> Iterator[_Source]:
             if not renamed or ("://" not in url and "lp:" not in url):
                 name, url = value.rpartition("/")[2], value
             if url.partition("://")[0].partition("+")[0] != "local":
-                checked = any(s[index : index + 1] not in ([], ["SKIP"]) for s in sums)
-                yield _Source(name, url, checked)
+                known = {
+                    k: s[index] for k, s in sums.items() if len(s) > index and s[index] != "SKIP"
+                }
+                yield Source(name, url, arch, known)
 
 
 def _origin(source: str) -> str:

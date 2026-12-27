@@ -3,29 +3,33 @@
 import os
 import signal
 import sys
+import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from vetaur import aur, facts, journal, newcomer, reviewer, state, terminal, version
-from vetaur.config import Config, ConfigError, load_config
+from vetaur import aur, deep, facts, journal, newcomer, reviewer, state, terminal, tools, version
+from vetaur.config import Config, ConfigError, load_config, own_directory
 from vetaur.diffs import diff
 from vetaur.journal import INFO, NOTICE, WARNING, record
 from vetaur.model import Finding, Level, NotReviewedError, Review, Snapshot, SnapshotError, decide
 from vetaur.package import PKGBASE, aur_pkgbase, read_snapshot, srcinfo
 from vetaur.state import State
-from vetaur.terminal import COLOURS, GREEN, RED, YELLOW, ask, say
+from vetaur.terminal import COLOURS, FAINT, GREEN, RED, YELLOW, ask, say
 from vetaur.text import visible_name
 
 USAGE = """\
 usage: vetaur [--hook] DIR      review one package
        vetaur prime DIR...      review many, to approve them before an update
+       vetaur deep PACKAGE      review the source that an AUR package or a DIR/ builds
        vetaur forget PKGBASE    drop what is stored about a package
        vetaur version           show the version, and whether there is a newer one"""
 
 ALLOWED, REFUSED, NOT_REVIEWED, BAD_USAGE = range(4)
-COMMANDS = ("prime", "forget", "version")
+COMMANDS = ("prime", "deep", "forget", "version")
 PARALLEL = 3
+UNREAD = 5  # How many files to name that a deep review left out.
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,7 @@ class Case:
     maintainers: tuple[str, ...] | None
     changes: str
     facts: tuple[Finding, ...]
+    deep: tuple[Finding, ...] = ()  # From a deep review that the user has not decided on.
     about: tuple[str, ...] = ()  # Helps to decide about a new package. Claude is not told.
 
     @property
@@ -50,7 +55,13 @@ class Case:
     @property
     def approved(self) -> bool:
         approved = self.state.approved
-        return approved is not None and approved.snapshot.digest == self.snapshot.digest
+        same = approved is not None and approved.snapshot.digest == self.snapshot.digest
+        return same and not self.deep
+
+    @property
+    def known(self) -> tuple[Finding, ...]:
+        """Return all that was found before Claude is asked about the packaging."""
+        return (*self.facts, *self.deep)
 
 
 def main(args: list[str]) -> int:
@@ -67,10 +78,15 @@ def main(args: list[str]) -> int:
             case ["prime", first, *rest]:
                 return prime([Path(d) for d in (first, *rest)], load_config())
             case ["forget", name]:
-                forgotten = state.forget(name)
+                forgotten = any([state.forget(name), deep.forget(name)])
                 if forgotten:
                     record(NOTICE, f"FORGOT what was stored about {visible_name(name)}")
                 say("Forgotten." if forgotten else "Nothing was stored.")
+                return ALLOWED
+            case ["deep", target]:
+                return review_source(target, load_config())
+            case ["--tools", directory]:  # Started by Claude Code, for a deep review.
+                tools.serve(Path(directory))
                 return ALLOWED
             case ["version"]:
                 say(f"vetaur {version.installed()}")
@@ -143,7 +159,7 @@ def check(directory: Path, config: Config, *, hook: bool) -> int:
     if not judge(case, review):
         say(f"{case.name} was refused.")
         how_to_skip(package_names(case.snapshot))
-        record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
+        record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.known, review)}")
         return REFUSED
     # The files could have changed while Claude or the user was busy.
     unchanged(directory, case)
@@ -164,11 +180,13 @@ def without_review(label: str, names: list[str], error: Exception, *, allowed: b
 def approve(case: Case, review: Review, config: Config) -> None:
     """Make this the version that later ones are compared with, and log it."""
     if case.snapshot.is_aur:
-        approval = state.approve(case.snapshot, review, case.facts, case.maintainers)
+        approval = state.approve(case.snapshot, review, case.known, case.maintainers)
         state.save(case.snapshot.pkgbase, approval)
-    asked = decide(case.facts, review) > Level.NOTE
+        if case.deep:
+            deep.accept(case.snapshot.pkgbase)
+    asked = decide(case.known, review) > Level.NOTE
     how = "by the user" if asked else "without a question"
-    found = journal.reasons(case.facts, review)
+    found = journal.reasons(case.known, review)
     model = f"{config.model} {config.effort}"
     record(NOTICE if asked else INFO, f"APPROVED {case.label} {how}, with {model}: {found}")
 
@@ -198,7 +216,7 @@ def prime(directories: list[Path], config: Config) -> int:
                 if judge(case, review):
                     approve(case, review, config)
                 else:
-                    record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.facts, review)}")
+                    record(WARNING, f"REFUSED {case.label}: {journal.reasons(case.known, review)}")
                     say(f"{case.name} was not approved")
                     result = max(result, REFUSED)
         except BaseException:
@@ -250,7 +268,9 @@ def prepare(
         found = facts.find_facts(snapshot, None, "", None, installed=False)
         return Case(snapshot, State(), None, "", found)
     stored = state.load(snapshot.pkgbase)
-    case = Case(snapshot, stored, None, "", ())
+    last = deep.load(snapshot.pkgbase)
+    concerns = last.concerns(snapshot) if last else ()
+    case = Case(snapshot, stored, None, "", (), concerns)
     if case.approved:
         return case  # No network and no writes for an unchanged package.
     info = aur.lookup(snapshot.pkgbase, package_names(snapshot))
@@ -263,7 +283,9 @@ def prepare(
     if not stored.approved and not installed:
         # Only in the hook is the directory sure to be in paru's cache.
         about = newcomer.describe(snapshot, info, directory.resolve().parent if hook else None)
-    return Case(snapshot, stored, people, changes, found, about)
+    if last and concerns:
+        about = (*about, f"Some of this is from your deep review on {last.time[:10]}.")
+    return Case(snapshot, stored, people, changes, found, concerns, about)
 
 
 def ask_claude(case: Case, config: Config) -> Review:
@@ -283,13 +305,13 @@ def ask_claude(case: Case, config: Config) -> Review:
 
 def judge(case: Case, review: Review) -> bool:
     """Show the result, and ask unless it is a plain pass."""
-    level = decide(case.facts, review)
-    reasons = {(f.source, f.code) for f in (*case.facts, *review.findings) if f.level > Level.NOTE}
+    level = decide(case.known, review)
+    reasons = {(f.source, f.code) for f in (*case.known, *review.findings) if f.level > Level.NOTE}
     only_new = review.complete and reasons == {("fact", "first-install")}
     verdict = {Level.NOTE: "looks fine", Level.ASK: "needs your decision", Level.BLOCK: "BLOCKED"}
     text = "nothing suspicious found, but it is new here" if only_new else verdict[level]
     say(f"{case.name}: {text}", GREEN if level is Level.NOTE else COLOURS[level])
-    terminal.show(case.facts, review)
+    terminal.show(case.known, review)
     for line in case.about:
         say(f"  {line}")
     if level is Level.NOTE:
@@ -299,6 +321,66 @@ def judge(case: Case, review: Review) -> bool:
         return choose(f"{question} [y/N, ? shows the changes]: ", case).strip() in ("y", "yes")
     question = f'To allow it anyway, type "{case.name}" (? shows the changes): '
     return choose(question, case) == case.name
+
+
+def review_source(target: str, config: Config) -> int:
+    """Review the source of a package. This can only add to what the hook asks about."""
+    started = time.monotonic()
+    cache = own_directory("XDG_CACHE_HOME", ".cache")
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="deep-", dir=cache) as temporary:
+        work = Path(temporary)
+        directory = Path(target) if "/" in target or target == "." else deep.clone(target, work)
+        snapshot = read_snapshot(directory, committed=True)
+        name = visible_name(snapshot.pkgbase)
+        last = deep.load(snapshot.pkgbase) if snapshot.is_aur else None
+        say(f"vetaur: fetching the source of {name}...")
+        compared, others = deep.compare(directory, snapshot, last, work)
+    if not compared:
+        say(f"{name}: nothing in its sources can be reviewed. They are not kept in Git:", YELLOW)
+        for other in others:
+            say(f"  {other}")
+        return NOT_REVIEWED
+    found = deep.find_facts(compared, last)
+    for one, part, since, _ in compared:
+        say(f"  {one.url} {one.ref}, compared with {since}: {len(part.changes)} changed files")
+    say(f"vetaur: asking Claude ({config.model}) to look into it. This takes minutes...")
+    result = deep.ask(snapshot, compared, others, found, config)
+    if snapshot.is_aur:
+        deep.save(snapshot, result, last)
+    show_source(name, result)
+    price = "" if result.cost is None else f", with a cost of ${result.cost:.2f} reported by Claude"
+    say(f"  It took {deep.how_long(started)}{price}.", FAINT)
+    reasons = journal.reasons(result.facts, result.review)
+    level = result.level
+    label = journal.package(snapshot)
+    record(NOTICE if level is Level.NOTE else WARNING, f"DEEP REVIEW of {label}: {reasons}")
+    if level is Level.NOTE:
+        return ALLOWED
+    if snapshot.is_aur:
+        say("vetaur will ask about this when paru builds exactly this version of the package.")
+    return REFUSED
+
+
+def show_source(name: str, result: deep.Result) -> None:
+    """Show what was found, and what was not looked at."""
+    texts = {
+        Level.NOTE: "nothing suspicious found in what was read of the source",
+        Level.ASK: "something in the source needs your decision",
+        Level.BLOCK: "the source looks DANGEROUS",
+    }
+    level = result.level
+    say(f"{name}: {texts[level]}", GREEN if level is Level.NOTE else COLOURS[level])
+    terminal.show(result.facts, result.review, source=True)
+    read = result.total - len(result.unread)
+    say(f"  Claude was shown all changes in {read} of {result.total} changed files.")
+    if result.unread:
+        shown = ", ".join(result.unread[:UNREAD])
+        more = len(result.unread) - UNREAD
+        say(f"  The first of the others: {shown}{f', and {more} more' if more > 0 else ''}")
+    for other in result.others:
+        say(f"  Not reviewed, because it is not kept in Git: {other}")
+    say("  Not reviewed: anything it downloads while it is built.", FAINT)
 
 
 def choose(question: str, case: Case) -> str:

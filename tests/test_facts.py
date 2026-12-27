@@ -337,6 +337,6 @@ class Installed(TempCase):
             (self.temp / name).mkdir()
             (self.temp / name / "desc").write_text(text, encoding="latin-1")
         with mock.patch.object(facts, "PACMAN", self.temp):
-            self.assertEqual(facts.installed_pkgbases(), {"demo"})
+            self.assertEqual(facts.installed_pkgbases().keys(), {"demo"})
         with mock.patch.object(facts, "PACMAN", self.temp / "missing"):
-            self.assertEqual(facts.installed_pkgbases(), frozenset())
+            self.assertEqual(facts.installed_pkgbases(), {})

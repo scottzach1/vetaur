@@ -19,11 +19,11 @@ def say(text: str, colour: str = "") -> None:
     print(text, flush=True)
 
 
-def show(facts: tuple[Finding, ...], review: Review) -> None:
+def show(facts: tuple[Finding, ...], review: Review, *, source: bool = False) -> None:
     """Show the findings, worst last, right above the question.
 
     What Claude says is limited, so that a package which tricked it cannot push the
-    facts off the screen. Notes are only named.
+    facts off the screen. Notes are only named, except about the source.
     """
     say(f"  {_one_line(review.summary)}")
     said = sorted(review.findings, key=lambda f: -f.level)
@@ -34,7 +34,7 @@ def show(facts: tuple[Finding, ...], review: Review) -> None:
         where = f" in {finding.path}" if finding.path else ""
         title = f"  {finding.level.name:5} {_one_line(finding.code)}{_one_line(where)}"
         say(title, COLOURS[finding.level])
-        if finding.level is Level.NOTE:
+        if finding.level is Level.NOTE and not source:
             continue
         say(f"        {_one_line(finding.explanation)}")
         lines = finding.evidence.split("\n") if finding.evidence else []
@@ -46,7 +46,8 @@ def show(facts: tuple[Finding, ...], review: Review) -> None:
             say(f"        and {len(lines) - limit} more lines")
     if not review.complete:
         say("  Claude could not review everything it was given.", YELLOW)
-    say("  Only the packaging was reviewed, not the software it downloads.", FAINT)
+    if not source:
+        say("  Only the packaging was reviewed, not the software it downloads.", FAINT)
 
 
 def ask(question: str) -> str:

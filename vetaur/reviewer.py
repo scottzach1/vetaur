@@ -9,6 +9,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from vetaur.model import (
@@ -125,6 +126,17 @@ def policy(model: str, effort: str) -> str:
     return f"{rules[:16]} {model} {effort}"
 
 
+def sections() -> tuple[str, Callable[[str, str], str]]:
+    """Return a marker, and what puts it around a text."""
+    # The package cannot guess this, so it cannot fake the end of a section.
+    nonce = secrets.token_hex(16)
+
+    def section(title: str, text: str) -> str:
+        return f"\n<<<{nonce} {title}\n{text}\n{nonce} end>>>\n"
+
+    return nonce, section
+
+
 def build_prompt(
     snapshot: Snapshot,
     approved: Approval | None,
@@ -133,13 +145,7 @@ def build_prompt(
     maintainers: tuple[str, ...] | None,
 ) -> str:
     """Write out the whole package, with what we know for certain first."""
-    # The package cannot guess this, so it cannot fake the end of a section.
-    nonce = secrets.token_hex(16)
-
-    def section(title: str, text: str) -> str:
-        return f"\n<<<{nonce} {title}\n{text}\n{nonce} end>>>\n"
-
-    critical = critical_paths(snapshot.entries)
+    nonce, section = sections()
     if not snapshot.is_aur:
         who = "not from the AUR"
     elif maintainers is None:
@@ -152,11 +158,17 @@ def build_prompt(
         f"Approved version: {approved.time if approved else 'none, so review everything'}\n",
         f"Files: {len(snapshot.entries)}\n",
         f"Marker for this review: {nonce}\n",
-        section("AUTOMATIC CHECKS", _list(facts)),
+        section("AUTOMATIC CHECKS", list_findings(facts)),
     ]
     if approved:
-        parts.append(section("FINDINGS THE USER ACCEPTED BEFORE", _list(approved.findings)))
+        parts.append(section("FINDINGS THE USER ACCEPTED BEFORE", list_findings(approved.findings)))
         parts.append(section("CHANGES SINCE THE APPROVED VERSION", changes or "none"))
+    return "".join(parts) + show_files(snapshot, section)
+
+
+def show_files(snapshot: Snapshot, section: Callable[[str, str], str]) -> str:
+    critical = critical_paths(snapshot.entries)
+    parts: list[str] = []
     for entry in snapshot.entries:
         mode = ", executable" if entry.executable else ""
         if is_binary(entry, critical):
@@ -169,11 +181,19 @@ def build_prompt(
 
 def review(prompt: str, model: str, effort: str) -> Review:
     """Run Claude once. Anything but a complete, valid answer raises ReviewError."""
+    output = run(prompt, SYSTEM, model, effort, ["--safe-mode"], TIMEOUT)
+    return parse(output)
+
+
+def run(
+    prompt: str, system: str, model: str, effort: str, options: list[str], timeout: int
+) -> bytes:
+    """Start Claude without any of its own tools, and return its whole reply."""
     command = [
         *(CLAUDE, "-p", "--model", model, "--effort", effort),
-        *("--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config"),
+        *("--restricted", *options, "--tools", "", "--strict-mcp-config"),
         *("--no-session-persistence", "--output-format", "json"),
-        *("--system-prompt", SYSTEM, "--json-schema", json.dumps(SCHEMA)),
+        *("--system-prompt", system, "--json-schema", json.dumps(SCHEMA)),
     ]
     env = {name: os.environ[name] for name in KEEP_ENV if name in os.environ}
     env["PATH"] = "/usr/bin"
@@ -184,16 +204,19 @@ def review(prompt: str, model: str, effort: str) -> Review:
         private = Path(f"/run/user/{os.getuid()}")
         parent = private if private.is_dir() else Path("/tmp")  # noqa: S108
         with tempfile.TemporaryDirectory(prefix="vetaur-", dir=parent) as empty:
-            output = _run(command, prompt.encode(), env, empty)
+            return _run(command, prompt.encode(), env, empty, timeout)
     except OSError as error:
         raise ReviewError(f"cannot run Claude: {error.strerror}") from error
+
+
+def parse(output: bytes) -> Review:
     try:
         return _parse(output)
     except ValueError as error:
         raise ReviewError(f"Claude's answer is not valid: {error}") from error
 
 
-def _run(command: list[str], prompt: bytes, env: dict[str, str], cwd: str) -> bytes:
+def _run(command: list[str], prompt: bytes, env: dict[str, str], cwd: str, timeout: int) -> bytes:
     """Return what Claude printed, or raise ReviewError with the reason it gave."""
     with _lock:
         if _stopped.is_set():
@@ -210,9 +233,9 @@ def _run(command: list[str], prompt: bytes, env: dict[str, str], cwd: str) -> by
         _running.add(process.pid)
     with process:
         try:
-            output, errors = process.communicate(prompt, timeout=TIMEOUT)
+            output, errors = process.communicate(prompt, timeout=timeout)
         except subprocess.TimeoutExpired as error:
-            raise ReviewError(f"Claude took longer than {TIMEOUT} seconds") from error
+            raise ReviewError(f"Claude took longer than {timeout} seconds") from error
         finally:
             # Also on Ctrl-C, and for anything Claude leaves behind.
             with _lock:
@@ -236,7 +259,8 @@ def _kill(pid: int) -> None:
 def _reason(output: bytes) -> str:
     """Return the error message in Claude's answer, if there is one."""
     with contextlib.suppress(ValueError):
-        return as_str(as_dict(load_json(output)).get("result"))
+        reply = as_dict(load_json(output))
+        return as_str(reply.get("result") or reply.get("subtype"))
     return ""
 
 
@@ -271,7 +295,7 @@ def _flat(text: str) -> str:
     return harmless(text).replace("\n", " ")
 
 
-def _list(findings: tuple[Finding, ...]) -> str:
+def list_findings(findings: tuple[Finding, ...]) -> str:
     lines: list[str] = []
     for finding in findings:
         where = f" in {finding.path}" if finding.path else ""

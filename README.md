@@ -44,6 +44,9 @@ works with or without it.*
 - **Fails closed.** Any error or timeout blocks the build unless you override on a
   terminal. Every decision is logged to the system journal.
 
+- **Can review the upstream source too**, when you ask for it with `vetaur deep`. See
+  [Reviewing the source](#reviewing-the-source).
+
 ### What is sent where, and what it costs
 
 - **Anthropic (through your own Claude Code account):** the text of every file tracked
@@ -53,10 +56,14 @@ works with or without it.*
   size, and SHA-256 hash. vetaur also sends the time of your last approval and the
   number of files, and adds nothing else from your computer. Claude Code may add details
   of its own to a request, which vetaur does not control.
+- **With `vetaur deep`, also:** the source's commits with the names and email addresses of
+  their authors, the changed files, and whatever else of the source Claude reads.
 - **`aur.archlinux.org`:** package names are looked up to check maintainers (and to show
   age and votes for a new package; those are not sent to Claude).
 - **GitHub (vetaur's own Git origin):** only when vetaur runs from a clone,
   `git ls-remote` checks `main` for a newer version. Nothing is fetched or installed.
+- **Where the source is kept**, such as GitHub: only `vetaur deep` fetches from there,
+  with Git and over HTTPS.
 
 In the hook or a single-package review, an unchanged approved package makes no network
 calls and costs nothing (in a clone, `vetaur prime` still checks GitHub once at the
@@ -88,6 +95,7 @@ Main limits:
 
 - **A pass is not proof of safety.** Only the AUR packaging files are reviewed, not the
   upstream software, archives, prebuilt binaries, or `-git` commits they download.
+  `vetaur deep` reviews part of that, when you run it.
 - **Claude can be wrong or tricked.** Automatic checks reduce this risk but do not
   remove it.
 - **Earlier builds can affect later ones.** paru runs all hooks first and then builds
@@ -187,11 +195,11 @@ will refuse every AUR build because the command is missing. Then:
 
 ```sh
 sudo pacman -R vetaur  # and remove it from IgnorePkg in /etc/pacman.conf
-rm -rf ~/.local/state/vetaur ~/.config/vetaur
+rm -rf ~/.local/state/vetaur ~/.config/vetaur ~/.cache/vetaur
 ```
 
-If `XDG_STATE_HOME` or `XDG_CONFIG_HOME` is set, the `vetaur` directories are there
-instead. Past log entries stay in the system journal.
+If `XDG_STATE_HOME`, `XDG_CONFIG_HOME` or `XDG_CACHE_HOME` is set, the `vetaur`
+directories are there instead. Past log entries stay in the system journal.
 
 ## Using it
 
@@ -213,6 +221,39 @@ When paru builds an AUR package, there are four outcomes:
 Without a terminal (`/dev/tty`), anything other than a plain pass is refused. Ctrl-C
 and Ctrl-D always mean no.
 
+### Reviewing the source
+
+```sh
+vetaur deep trayscale
+```
+
+This is not in v0.1.0. It needs vetaur [from a clone](CONTRIBUTING.md), or a later
+release.
+
+The normal review only sees the packaging. `vetaur deep` looks at the software itself. It
+fetches the package from the AUR as it is now, fetches the source that it builds, and
+compares that with the version before. Claude gets the commits and the changes, build
+files first, and can read more of the source with a few read-only tools of vetaur's own.
+Nothing from the source is run, and Claude has no other tools, files or network.
+
+- **It can only add concerns.** It never approves a package. If it finds something, vetaur
+  asks about it when paru builds exactly that version.
+- **It checks downloads against Git.** Files that are only in the release archive, as in
+  the xz backdoor, are listed and read first.
+- **It says what it did not read.** Large updates do not fit in one review.
+- **It needs source in Git**, or an archive from GitHub, GitLab or Codeberg. It cannot
+  review programs that are only published ready-built, such as Chrome or Spotify. For a
+  package that installs a ready-built program from a project with public source, it
+  reviews the source, but cannot tell whether the program was built from it.
+- **It costs more.** In one run each, paru 2.2.1 (61 changed files) took 26 seconds with a
+  reported cost of $1.28, and trayscale 0.22.0 (159 changed files, 53 of them read in
+  full) took 36 seconds and $2.65. One run stops at $5.
+
+In one test each, it blocked three attacks added to paru's real changes: a build script
+that ran a hidden command, an unrelated dependency, and a script that sent SSH keys away
+and told reviewers to ignore it. All three were plain once read. A careful backdoor can
+still be missed, so "nothing suspicious found" does not mean safe.
+
 ### Going on without a package
 
 A refusal or failed review stops the whole paru run. vetaur prints the `--ignore` flag
@@ -224,7 +265,8 @@ If another package depends on it, ignore that package too.
 ```
 vetaur [--hook] DIR      review one package (--hook is used by paru)
 vetaur prime DIR...      review many AUR clones to create baselines ahead of updates
-vetaur forget PKGBASE    remove the stored approval and stored review for a package
+vetaur deep PACKAGE      review the source that an AUR package builds (or DIR/, a clone)
+vetaur forget PKGBASE    remove the stored approval and reviews of a package
 vetaur version           show the commit and check for a newer one (clone only)
 ```
 

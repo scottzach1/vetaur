@@ -75,6 +75,9 @@ vetaur/
     facts.py              automatic checks
     newcomer.py           extra context shown for new packages
     reviewer.py           prompt, schema, Claude subprocess
+    deep.py               deep review: what to compare, prompt, and what it found
+    upstream.py           fetches source with Git, compares archives with it
+    tools.py              the read-only tools that Claude gets for a deep review
     state.py              approvals and stored reviews
     model.py              shared types, strict JSON, and the decision function
   tests/
@@ -271,6 +274,34 @@ process-group cleanup) are documented in
 `is_error: false`, and a `structured_output` object that passes strict validation.
 Anything else raises `ReviewError`, with no automatic retry or fallback.
 
+### Deep review
+
+`vetaur deep` runs apart from the hook, because it takes longer, costs more and depends on
+other servers.
+
+- **Sources:** `git+https` addresses, and the archive and release addresses of GitHub,
+  GitLab and Codeberg, are read from `.SRCINFO`. Everything else is listed as not reviewed.
+- **What to compare with:** the last version of the source in the approved package, or
+  else in the history of the AUR package. A source that follows a branch is compared
+  with the last deep review, or with the commit named in the installed version. If there
+  is neither, with 50 commits before, or with nothing if there are fewer.
+- **Archives:** each file is hashed as Git would, and compared with the tag. Text that
+  Git fills in for `$Format:...$` is accepted if it cannot end a string. If less than
+  half of the files match, the download is a ready-built program and is not compared.
+- **Facts:** `archive-differs`, `archive-checksum` and `tag-moved` ask. New committers,
+  binary files, other repositories, a rewritten history and ready-built programs are
+  notes.
+- **Prompt:** the changes in order of risk, up to 200,000 characters: what runs during the
+  build, code, tests, lock files, then documentation. The tools give 400,000 more.
+- **Tools:** Claude Code starts `vetaur --tools DIR`, which speaks the Model Context
+  Protocol on standard input and output. A sandbox around Claude's own file tools was
+  the alternative. It would need another program, and would leave Claude's login within
+  reach of those tools.
+- **Limits:** 30 minutes and $5 for each run.
+- **Result:** stored in `deep/<pkgbase>.json` beside the approvals, so that the format
+  of those stays the same. Findings above `NOTE` count in the hook for the same package
+  digest, even if the package was approved before.
+
 ### Decision
 
 A pure function: the highest severity level across all automatic facts and model
@@ -306,7 +337,8 @@ parent too.
 ```
 vetaur [--hook] DIR      review one package
 vetaur prime DIR...      review many AUR clones to create baselines outside paru
-vetaur forget PKGBASE    drop stored approval and review
+vetaur deep PACKAGE      review the source that a package builds (or DIR/, a clone)
+vetaur forget PKGBASE    drop stored approval and reviews
 vetaur version           show the installed version and whether there is a newer one (clone only)
 ```
 
@@ -402,14 +434,11 @@ measure how well subtler or novel attacks are caught. Reviews took 3 to 14 secon
 
 ## Possible future work
 
-- **Upstream source review:** obtain the source list from `makepkg --printsrcinfo`
-  inside bubblewrap (no network, no home directory). A `PKGBUILD` can detect this and
-  lie, so the real build must be checked against it. Then fetch and unpack sources
-  within strict limits, cache approved sources so disappearing tarballs can still be
-  diffed, and rank changes (build scripts, new binaries, network or process calls).
-  Because large upstream diffs will not fit a blocking hook, this would run ahead of the
-  update. Prebuilt binary packages would rely on host, signature, and checksum checks
-  rather than source diffs.
+- **More of the source in a deep review:** the dependencies that a build downloads, and
+  source lists from `makepkg --printsrcinfo` inside bubblewrap, for a `.SRCINFO` that
+  does not match its `PKGBUILD`. A `PKGBUILD` can detect that and lie, so the real build
+  must be checked against it. Prebuilt programs would rely on host, signature, and
+  checksum checks.
 - **Re-verifying the approved digest at build time:** wrap `makepkg` through paru's
   `Makepkg` setting to re-check the approved digest before each invocation, closing the
   multi-package race between hook and build. `-git` packages would also need `--holdver`

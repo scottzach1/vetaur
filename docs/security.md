@@ -29,7 +29,8 @@ vetaur does **not**:
 - **Prove a package safe.** A pass means nothing suspicious was found in the build
   files.
 - **Review upstream software.** Downloaded source archives, prebuilt binaries, and
-  `-git` commit movement are outside scope.
+  `-git` commit movement are outside scope of the normal review. `vetaur deep` reviews
+  part of it, on request.
 - **Protect against code already running as your user.** Any process running as your
   user can edit vetaur's state, config, or `paru.conf`, write to the system journal, or
   edit vetaur's code when it runs from a clone. The package's code belongs to root.
@@ -79,6 +80,30 @@ directory, so vetaur never runs Claude inside the package directory:
   automatic checks and model findings, with a minimum of `ASK` when Claude reports
   `complete: false`.
 
+### Reviewing the source
+
+`vetaur deep` handles more hostile data than the normal review, and gives Claude tools.
+
+- **The source is never checked out or run.** It is fetched into a bare Git repository
+  below `~/.cache/vetaur`, and only read with Git commands that turn off external diff
+  programs. The source's `.gitattributes` cannot hide a change. Archives are read in
+  memory and are not unpacked to disk.
+- **Only HTTPS.** Git gets `protocol.allow=never` with an exception for `https`, no
+  credential helper and no password prompt. Addresses and version names with unusual
+  characters are refused. One file from Git is limited to 2 GiB, an archive to 512 MiB,
+  and to 2 GiB unpacked.
+- **Claude has six tools, all vetaur's own:** read a change or a file, list files, search,
+  and show the log or a commit. They read from that Git repository and nothing else, so
+  Claude cannot read your files, run commands or reach the network. Text from the source
+  that talks Claude into something can therefore only change the verdict.
+- **Claude Code starts with `--restricted`, `--tools ""` and `--strict-mcp-config`**, as
+  in the normal review, but without `--safe-mode`, which would turn vetaur's tools off
+  too.
+- **The result can only add concerns.** They are stored for the exact package files, and
+  the hook asks about them until you accept them. A deep review without concerns changes
+  nothing.
+- **vetaur itself counts what was read.** It does not rely on what Claude says it read.
+
 ### Terminal, state, and log safety
 
 - **Output escaping:** control, invisible, and invalid bytes in package-derived and
@@ -118,6 +143,11 @@ Network requests:
   executable flag, byte size, and SHA-256 hash. AUR votes, submission dates, and other
   clones in paru's cache are shown only to you, not sent to Claude. Claude Code
   may add details of its own to a request, which vetaur does not control.
+- **Anthropic, with `vetaur deep`:** also the package files, the commits in between with
+  their authors' names and email addresses, the changes, and whatever Claude reads with
+  the tools.
+- **The source's own host, with `vetaur deep`:** Git and archive downloads over HTTPS. The
+  AUR package is cloned from `aur.archlinux.org`.
 - **`aur.archlinux.org`:** for each new or changed AUR package, vetaur queries
   `https://aur.archlinux.org/rpc/v5/info` with at most 20 validated names in total
   (`pkgbase` included, plus `pkgname` values from `.SRCINFO`), using a 10-second
@@ -137,8 +167,13 @@ Network requests:
   `PreBuildCommand` hooks first, then builds packages one by one. Anything an earlier
   package's build runs, including upstream code that vetaur never reviews, can modify a
   later package before it builds.
-- **Upstream code is not reviewed.** Source tarballs, prebuilt binaries, and `-git`
-  commit movement are not inspected.
+- **Upstream code is not reviewed by the hook.** Source tarballs, prebuilt binaries, and
+  `-git` commit movement are not inspected.
+- **A deep review is not complete.** Claude reads a limited part of a large update, and
+  a careful backdoor can pass. It covers what changed since the version before, not what
+  was already there. Dependencies that are downloaded during the build, submodules and
+  ready-built programs are not covered. For a `-git` package, the build may use a newer
+  commit than the one that was reviewed.
 - **GitHub serves fork commits under the original repository URL.** A source pinned to a
   commit on GitHub keeps the original owner even if the commit came from a fork.
 - **The model can make mistakes or be persuaded.** Automatic checks narrow what can slip

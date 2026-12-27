@@ -55,15 +55,22 @@ def read_snapshot(directory: Path, *, committed: bool = False) -> Snapshot:
     )
 
 
-def read_srcinfo(directory: Path) -> tuple[Entry, ...]:
+def read_srcinfo(directory: Path, commit: str = "HEAD") -> tuple[Entry, ...]:
     """Read only the committed .SRCINFO, which costs little however large the clone is."""
-    record = _git(directory, "ls-tree", "-z", "HEAD", "--", ".SRCINFO")
+    record = _git(directory, "ls-tree", "-z", commit, "--", ".SRCINFO")
     if not record:
         return ()
     mode, _, blob = record.partition(b"\t")[0].decode("ascii").split()
     if mode not in MODES or int(_git(directory, "cat-file", "-s", blob)) > MAX_TEXT:
         raise SnapshotError(".SRCINFO is not a file of a normal size")
     return (Entry(".SRCINFO", False, _git(directory, "cat-file", "blob", blob)),)
+
+
+def older_srcinfo(directory: Path) -> Iterator[tuple[Entry, ...]]:
+    """Read each earlier .SRCINFO that was committed, newest first."""
+    commits = _git(directory, "log", "-n50", "--format=%H", "HEAD", "--", ".SRCINFO")
+    for commit in commits.decode("ascii").split()[1:]:
+        yield read_srcinfo(directory, commit)
 
 
 def digest(entries: Iterable[Entry]) -> str:

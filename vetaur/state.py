@@ -111,7 +111,7 @@ def save(pkgbase: str, state: State) -> None:
                 for e in approved.snapshot.entries
             ],
             "maintainers": approved.maintainers,
-            "findings": [_finding(f) for f in approved.findings],
+            "findings": [dump_finding(f) for f in approved.findings],
         },
         "last_review": last
         and {
@@ -119,9 +119,14 @@ def save(pkgbase: str, state: State) -> None:
             "policy": last.policy,
             "summary": last.review.summary,
             "complete": last.review.complete,
-            "findings": [_finding(f) for f in last.review.findings],
+            "findings": [dump_finding(f) for f in last.review.findings],
         },
     }
+    write(path, content)
+
+
+def write(path: Path, content: object) -> None:
+    """Replace a file in one step."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")  # Mode 0600.
@@ -168,7 +173,7 @@ def _path(pkgbase: str) -> Path:
     return own_directory("XDG_STATE_HOME", ".local/state") / f"{pkgbase}.json"
 
 
-def _finding(finding: Finding) -> dict[str, object]:
+def dump_finding(finding: Finding) -> dict[str, object]:
     return {**asdict(finding), "level": finding.level.name}
 
 
@@ -196,19 +201,19 @@ def _parse_approval(value: object, pkgbase: str) -> Approval:
         snapshot,
         as_str(item["time"]),
         None if names is None else tuple(as_str(n) for n in as_list(names)),
-        _parse_findings(item["findings"]),
+        parse_findings(item["findings"]),
     )
 
 
 def _parse_review(value: object) -> StoredReview:
     item = as_object(value, "digest", "policy", "summary", "complete", "findings")
     review = Review(
-        as_str(item["summary"]), as_bool(item["complete"]), _parse_findings(item["findings"])
+        as_str(item["summary"]), as_bool(item["complete"]), parse_findings(item["findings"])
     )
     return StoredReview(as_str(item["digest"]), as_str(item["policy"]), review)
 
 
-def _parse_findings(value: object) -> tuple[Finding, ...]:
+def parse_findings(value: object) -> tuple[Finding, ...]:
     return tuple(_parse_finding(item) for item in as_list(value))
 
 
