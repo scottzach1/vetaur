@@ -1,0 +1,87 @@
+# Builds the Arch package of a release, tries it in a clean container, and adds it to
+# the release. An asset that is already there is never replaced.
+name: package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to build for, such as v0.1.0
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: package
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  FILE: vetaur-any.pkg.tar.zst
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # This is base-devel of 22 December 2026.
+    container: archlinux@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+    steps:
+      # The keyring goes before the rest, or newer signing keys are unknown.
+      - run: pacman -Sy --noconfirm --needed archlinux-keyring
+      - run: pacman -Su --noconfirm --needed git python
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tag of v0.1.0 has no PKGBUILD.
+          ref: main
+          persist-credentials: false
+      # makepkg refuses to run as root.
+      - run: useradd --create-home builder && chown -R builder packaging
+      - name: Build
+        working-directory: packaging
+        run: |
+          version=$(runuser -u builder -- makepkg --printsrcinfo | sed -n 's/^\tpkgver = //p')
+          [ "v$version" = "$TAG" ] || { echo "packaging/PKGBUILD is for v$version, not $TAG" >&2; exit 1; }
+          runuser -u builder -- makepkg
+          mv vetaur-"$version"-*-any.pkg.tar.zst "$FILE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: packaging/${{ env.FILE }}
+          if-no-files-found: error
+
+  try:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # This is base-20261220.0.641360, without the build tools.
+    container: archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
+    steps:
+      # Without Git this downloads the files only, so Git has to come with the package.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - run: packaging/check "$FILE"
+
+  upload:
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - run: gh release upload "$TAG" "$FILE" --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

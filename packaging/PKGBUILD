@@ -1,0 +1,30 @@
+# Maintainer: Zac Scott <me@zaci.dev>
+# In its own directory, because makepkg clones the source to one called vetaur.
+pkgname=vetaur
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Pre-build hook for paru: AI agent reviews AUR build files"
+arch=(any)
+url="https://github.com/scottzach1/vetaur"
+license=(BSD-2-Clause)
+depends=('python>=3.14' git)
+# Neither is in Arch's own repositories, so pacman could not install them.
+optdepends=(
+	'claude-code: reviews the packages, required for that (AUR)'
+	'paru: runs vetaur before each build (AUR)'
+)
+source=("git+$url.git#tag=v$pkgver")
+# The tag is in the same place as this file, so a checksum here would prove nothing.
+sha256sums=(SKIP)
+
+package() {
+	cd "$pkgname"
+	local share=/usr/share/$pkgname
+	install -Dm755 bin/vetaur -t "$pkgdir$share/bin"
+	install -Dm644 vetaur/*.py -t "$pkgdir$share/vetaur"
+	# Or Python would write these itself when root runs vetaur.
+	python -m compileall -q -s "$pkgdir" -p / "$pkgdir$share/vetaur"
+	install -d "$pkgdir/usr/bin"
+	ln -s "../share/$pkgname/bin/vetaur" "$pkgdir/usr/bin/vetaur"
+	install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

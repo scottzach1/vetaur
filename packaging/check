@@ -1,0 +1,34 @@
+#!/bin/bash
+# usage: packaging/check PACKAGE
+# Installs the package and tries it. Only for a new container: it needs root, and
+# upgrades the system first.
+set -euo pipefail
+
+pacman -Sy --noconfirm --needed archlinux-keyring
+pacman -Su --noconfirm
+pacman -U --noconfirm "$1"
+pacman -Qkk vetaur
+
+try() { # EXPECTED-CODE USER COMMAND...
+	local expected=$1 user=$2 code=0
+	shift 2
+	# Without a terminal, so that nothing can wait for an answer.
+	setsid --wait runuser -u "$user" -- "$@" </dev/null || code=$?
+	[ "$code" = "$expected" ] || { echo "'$*' ended with $code, not $expected" >&2 && exit 1; }
+}
+installed() { find /usr/share/vetaur -printf '%p %s %T@\n' | sort; }
+
+useradd --create-home someone
+before=$(installed)
+try 0 someone vetaur version
+try 0 root vetaur version
+try 3 someone vetaur
+# There is no Claude here, so the hook has to refuse.
+package=/home/someone/package
+try 0 someone git init -q "$package"
+try 0 someone touch "$package/PKGBUILD"
+try 0 someone git -C "$package" add PKGBUILD
+cd "$package"
+try 2 someone vetaur --hook .
+[ "$(installed)" = "$before" ] || { echo "vetaur wrote to its own files" >&2 && exit 1; }
+echo "The package works."

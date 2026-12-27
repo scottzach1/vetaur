@@ -146,8 +146,9 @@ These rules apply when the maintainer lands changes:
 1. Sign every commit with GPG.
 2. Review the full diff locally with Gemini Neon, or Claude Fable when Neon is not
    available, and address the findings.
-3. Once approved, rebase onto `main`, push the branch again, then fast-forward `main`
-   and push it. GitHub marks the pull request as merged.
+3. Once approved, rebase onto `main` and push the branch again. Wait until both checks
+   have passed on that commit, then fast-forward `main` to it and push. GitHub refuses
+   the push without them, and marks the pull request as merged afterwards.
 4. When signing and landing a contributor's commits, preserve their original author.
 
 Do not use GitHub's merge button. Its rebase option recreates the commits without their
@@ -157,5 +158,14 @@ GPG signatures.
 git switch main && git merge --ff-only feat/snapshot && git push
 ```
 
-Feature branches may be force-pushed freely. Rewrite `main` only on purpose, and with
-`--force-with-lease`.
+Feature branches may be force-pushed freely. `main` cannot be rewritten or deleted.
+
+### Releasing
+
+1. Land a commit that sets `pkgver` in [packaging/PKGBUILD](packaging/PKGBUILD) and
+   `version` in `pyproject.toml`, and adds the release notes. Set `pkgrel` back to 1.
+2. Tag that commit as `vX.Y.Z`, sign the tag, push it, and publish a release for it.
+3. The [package workflow](.github/workflows/package.yml) then builds the Arch package
+   from the tag, tries it in a clean container, and adds it to the release. To run it by
+   hand: `gh workflow run package.yml -f tag=vX.Y.Z`. It never replaces a file that is
+   already there.
