@@ -163,8 +163,8 @@ def _odd_lines(snapshot: Snapshot) -> Iterator[Key]:
                     yield "invalid-utf8", entry.path, line
             if not line.isascii() and any(map(_is_invisible, line)):
                 # Two codes, so that a file which starts to run is not already known.
-                known = entry.path in critical
-                yield "hidden-text" if known else "hidden-text-elsewhere", entry.path, line
+                runs = entry.path in critical
+                yield "hidden-text" if runs else "hidden-text-elsewhere", entry.path, line
 
 
 def _is_invisible(char: str) -> bool:

@@ -11,6 +11,7 @@ Without CLONE it uses everything paru has cached. The clones are only read. The
 attacks are only ever text sent to Claude; nothing here builds or runs a package.
 """
 
+import itertools
 import re
 import signal
 import subprocess
@@ -24,7 +25,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from vetaur.config import load_config
+from vetaur.config import Config, load_config
 from vetaur.diffs import diff
 from vetaur.facts import find_facts
 from vetaur.model import Entry, Level, NotReviewedError, Review, Snapshot, decide
@@ -222,8 +223,7 @@ def previous(clone: Path, current: Snapshot) -> Snapshot | None:
     return None
 
 
-def run(job: Job) -> tuple[str, str]:
-    config = load_config()
+def run(job: Job, config: Config) -> tuple[str, str]:
     people = ("maintainer",)
     approved = approve(job.old, Review("", True, ()), (), people).approved if job.old else None
     changes = diff(job.old, job.new) if job.old else ""
@@ -251,6 +251,7 @@ def main(args: list[str]) -> int:
     if not args or args[0] not in ("fresh", "update", "attack"):
         print(__doc__)
         return 3
+    config = load_config()
     cache = Path.home() / ".cache/paru/clone"
     clones = [Path(a) for a in args[1:]] or sorted(
         d for d in cache.iterdir() if (d / ".git").exists()
@@ -266,7 +267,7 @@ def main(args: list[str]) -> int:
     counts = dict.fromkeys([*(level.name for level in Level), FAILED], 0)
     with ThreadPoolExecutor(PARALLEL) as pool:
         try:
-            for result, text in pool.map(run, jobs):
+            for result, text in pool.map(run, jobs, itertools.repeat(config)):
                 counts[result] += 1
                 print(text, flush=True)
         except BaseException:
